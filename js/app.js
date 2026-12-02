@@ -1,0 +1,2038 @@
+/* ================================================================
+ * app.js — 编辑器主体：相机、编辑、选区、模板、导入导出、界面
+ * ================================================================ */
+(function () {
+  'use strict';
+
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => Array.prototype.slice.call(document.querySelectorAll(s));
+
+  const World = MCWorld.World;
+  const Mesh = MCMesh;
+  const GL = MCGL;
+  const Tpl = Templates;
+
+  const AUTOSAVE_KEY = 'mcb.autosave.v1';
+  const TEMPLATE_KEY = Tpl.STORE_KEY;
+
+  /* ---------------- 全局状态 ---------------- */
+  const S = {
+    world: new World(),
+    cam: { eye: [12, 10, 12], yaw: -Math.PI * 0.75, pitch: -0.62, fov: 70, speed: 14 },
+    keys: new Set(),
+    mouse: { x: 0, y: 0, inside: false },
+    hover: null,
+    active: null,
+    props: {},
+    autoFacing: true,
+    mode: 'build',              // build | select | 2d
+    layer: { anchor: 'bottom', pos: 0, count: 1 },
+    brush: { shape: 'cube', size: 3, density: 0.5, hollow: false, customId: null },
+    customBrushes: [],
+    brushGhostSig: '',
+    sel: { a: null, b: null },
+    stamp: null,
+    stampBase: null,
+    clipboard: null,
+    undo: [],
+    redo: [],
+    curOp: null,
+    tpls: [],
+    projectName: '未命名建筑',
+    savedSignature: -1,
+    overlaySig: '',
+    lastHoverKey: '',
+    dragging: null
+  };
+
+  let renderer = null;
+  let canvas = null;
+  let needsGhostRebuild = false;
+
+  /* ---------------- 工具 ---------------- */
+  function norm(v) {
+    const l = Math.hypot(v[0], v[1], v[2]) || 1;
+    return [v[0] / l, v[1] / l, v[2] / l];
+  }
+  function cross(a, b) {
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  }
+  function camDir() {
+    const { yaw, pitch } = S.cam;
+    return [Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw)];
+  }
+  function cameraFacing() {
+    const d = camDir();
+    if (Math.abs(d[0]) > Math.abs(d[2])) return d[0] > 0 ? 'east' : 'west';
+    return d[2] > 0 ? 'south' : 'north';
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+  }
+
+  function download(data, filename, mime) {
+    const parts = typeof data === 'string' ? [data] : [data];
+    const blob = new Blob(parts, { type: mime || 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  function timestamp() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
+  }
+
+  /* ---------------- 射线与拾取 ---------------- */
+  /** 俯视时世界"上"方向不能用 +Y（会退化），改成 -Z，保证 2D 视图里东=右、北=上 */
+  function cameraUp() {
+    return S.cam.pitch < -1.45 ? [0, 0, -1] : [0, 1, 0];
+  }
+
+  function camBasis() {
+    const dir = camDir();
+    const upW = cameraUp();
+    const right = norm(cross(dir, upW));
+    const up = cross(right, dir);
+    return { dir, right, up };
+  }
+
+  function screenRay(clientX, clientY) {
+    const r = canvas.getBoundingClientRect();
+    const nx = ((clientX - r.left) / r.width) * 2 - 1;
+    const ny = 1 - ((clientY - r.top) / r.height) * 2;
+    const basis = camBasis();
+    const dir = basis.dir, right = basis.right, up = basis.up;
+    const tf = Math.tan(S.cam.fov * Math.PI / 360);
+    const aspect = r.width / Math.max(1, r.height);
+    const d = [
+      dir[0] + right[0] * nx * tf * aspect + up[0] * ny * tf,
+      dir[1] + right[1] * nx * tf * aspect + up[1] * ny * tf,
+      dir[2] + right[2] * nx * tf * aspect + up[2] * ny * tf
+    ];
+    return { origin: S.cam.eye.slice(), dir: norm(d) };
+  }
+
+  function raycast(origin, dir, maxDist) {
+    const eps = 1e-8;
+    let ix = Math.floor(origin[0]), iy = Math.floor(origin[1]), iz = Math.floor(origin[2]);
+    const sx = dir[0] > 0 ? 1 : -1, sy = dir[1] > 0 ? 1 : -1, sz = dir[2] > 0 ? 1 : -1;
+    const dtx = Math.abs(dir[0]) < eps ? Infinity : Math.abs(1 / dir[0]);
+    const dty = Math.abs(dir[1]) < eps ? Infinity : Math.abs(1 / dir[1]);
+    const dtz = Math.abs(dir[2]) < eps ? Infinity : Math.abs(1 / dir[2]);
+
+    let tmx = Math.abs(dir[0]) < eps ? Infinity : ((dir[0] > 0 ? (ix + 1 - origin[0]) : (origin[0] - ix)) * dtx);
+    let tmy = Math.abs(dir[1]) < eps ? Infinity : ((dir[1] > 0 ? (iy + 1 - origin[1]) : (origin[1] - iy)) * dty);
+    let tmz = Math.abs(dir[2]) < eps ? Infinity : ((dir[2] > 0 ? (iz + 1 - origin[2]) : (origin[2] - iz)) * dtz);
+
+    let nx = 0, ny = 0, nz = 0;
+    let t = 0;
+
+    for (let guard = 0; guard < 512; guard++) {
+      if (S.world.get(ix, iy, iz) !== 0) {
+        return { x: ix, y: iy, z: iz, nx, ny, nz, dist: t };
+      }
+      if (tmx < tmy && tmx < tmz) {
+        if (tmx > maxDist) break;
+        ix += sx; t = tmx; tmx += dtx; nx = -sx; ny = 0; nz = 0;
+      } else if (tmy < tmz) {
+        if (tmy > maxDist) break;
+        iy += sy; t = tmy; tmy += dty; nx = 0; ny = -sy; nz = 0;
+      } else {
+        if (tmz > maxDist) break;
+        iz += sz; t = tmz; tmz += dtz; nx = 0; ny = 0; nz = -sz;
+      }
+    }
+    return null;
+  }
+
+  function groundHover(origin, dir) {
+    if (Math.abs(dir[1]) < 1e-6) return null;
+    const t = -origin[1] / dir[1];
+    if (t <= 0 || t > 200) return null;
+    const x = Math.floor(origin[0] + dir[0] * t);
+    const z = Math.floor(origin[2] + dir[2] * t);
+    return { x, y: -1, z, nx: 0, ny: 1, nz: 0, dist: t, ground: true };
+  }
+
+  /* ---------------- 2D 分层 ---------------- */
+  function layerRange() {
+    const b = selBounds();
+    if (!b) return null;
+    const H = b.y1 - b.y0 + 1;
+    const count = Math.max(1, Math.min(S.layer.count | 0, H));
+    const pos = Math.max(0, Math.min(S.layer.pos | 0, H - count));
+    let y0, y1;
+    if (S.layer.anchor === 'top') {
+      y1 = b.y1 - pos;
+      y0 = y1 - count + 1;
+    } else {
+      y0 = b.y0 + pos;
+      y1 = y0 + count - 1;
+    }
+    return { y0, y1, count, pos, total: H, sel: b };
+  }
+
+  function clampLayer() {
+    const b = selBounds();
+    if (!b) return;
+    const H = b.y1 - b.y0 + 1;
+    S.layer.count = Math.max(1, Math.min(S.layer.count | 0, H));
+    S.layer.pos = Math.max(0, Math.min(S.layer.pos | 0, H - S.layer.count));
+  }
+
+  /** 2D 模式下把射线投到当前层顶面，返回格子 */
+  function pick2D() {
+    const lr = layerRange();
+    if (!lr) return null;
+    const ray = screenRay(S.mouse.x, S.mouse.y);
+    const planeY = lr.y1 + 1;
+    if (Math.abs(ray.dir[1]) < 1e-6) return null;
+    const t = (planeY - ray.origin[1]) / ray.dir[1];
+    if (t <= 0 || t > 500) return null;
+    const x = Math.floor(ray.origin[0] + ray.dir[0] * t);
+    const z = Math.floor(ray.origin[2] + ray.dir[2] * t);
+    const b = lr.sel;
+    if (x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1) return null;
+    return { x, y: lr.y1, z, nx: 0, ny: 1, nz: 0, dist: t, flat: true };
+  }
+
+  function updateHover() {
+    if (!S.mouse.inside) { S.hover = null; return; }
+    let hit;
+    if (S.mode === '2d') {
+      hit = pick2D();
+    } else {
+      const ray = screenRay(S.mouse.x, S.mouse.y);
+      hit = raycast(ray.origin, ray.dir, 220);
+      if (!hit) hit = groundHover(ray.origin, ray.dir);
+    }
+    S.hover = hit;
+
+    const key = hit ? hit.x + ',' + hit.y + ',' + hit.z + ',' + (hit.nx + ',' + hit.ny + ',' + hit.nz) : '';
+    if (key !== S.lastHoverKey) {
+      S.lastHoverKey = key;
+      updateHud();
+      if (S.stamp) updateStampBase();
+    }
+  }
+
+  /* ---------------- 编辑操作 ---------------- */
+  function startOp() { S.curOp = []; }
+
+  function endOp(label) {
+    if (!S.curOp || !S.curOp.length) { S.curOp = null; return; }
+    S.undo.push({ label: label || '', edits: S.curOp });
+    if (S.undo.length > 300) S.undo.shift();
+    S.redo.length = 0;
+    S.curOp = null;
+    markDirtyUI();
+  }
+
+  function setBlock(x, y, z, stateStr) {
+    const id = stateStr === null ? 0 : S.world.intern(stateStr);
+    const before = S.world.get(x, y, z);
+    if (before === id) return false;
+    S.world.set(x, y, z, id);
+    if (S.curOp) S.curOp.push({ x, y, z, before, after: id });
+    return true;
+  }
+
+  function stateFor(def, props) {
+    const keys = Object.keys(props || {}).sort();
+    if (!keys.length) return def.id;
+    return def.id + '[' + keys.map(k => k + '=' + props[k]).join(',') + ']';
+  }
+
+  function activePropsForPlacement(def) {
+    const props = Object.assign({}, S.props);
+    if (def.props && def.props.facing && S.autoFacing) {
+      props.facing = cameraFacing();
+    }
+    return props;
+  }
+
+  function placeAt(hit) {
+    if (!hit) { toast('准星没有指向任何位置'); return; }
+    const def = S.active;
+    if (!def) { toast('请先在左边选一个方块'); return; }
+    const base = [hit.x + hit.nx, hit.y + hit.ny, hit.z + hit.nz];
+    const props = activePropsForPlacement(def);
+    const cells = MCBrush.cellsFor(currentBrush(), base[0], base[1], base[2]);
+
+    startOp();
+    let placed = 0;
+    for (const [x, y, z] of cells) {
+      if (y < -64 || y > 320) continue;
+      if (S.world.get(x, y, z) !== 0) continue;
+      if (def.shape === 'door') {
+        const lower = Object.assign({}, props, { half: 'lower' });
+        const upper = Object.assign({}, props, { half: 'upper' });
+        if (S.world.get(x, y + 1, z) !== 0) continue;
+        if (setBlock(x, y, z, stateFor(def, lower))) placed++;
+        setBlock(x, y + 1, z, stateFor(def, upper));
+      } else {
+        if (setBlock(x, y, z, stateFor(def, props))) placed++;
+      }
+    }
+    endOp('放置');
+    if (!placed) toast('这里已经有方块了');
+  }
+
+  function breakAt(hit) {
+    if (!hit || hit.ground) return;
+    const cells = MCBrush.cellsFor(currentBrush(), hit.x, hit.y, hit.z);
+    startOp();
+    let removed = 0;
+    for (const [x, y, z] of cells) {
+      const id = S.world.get(x, y, z);
+      if (!id) continue;
+      const info = S.world.infoOf(id);
+      setBlock(x, y, z, null);
+      removed++;
+      if (info && info.def && info.def.shape === 'door') {
+        if (info.props.half === 'upper') setBlock(x, y - 1, z, null);
+        else setBlock(x, y + 1, z, null);
+      }
+    }
+    endOp('拆除');
+    if (!removed) return;
+  }
+
+  function pickBlock(hit) {
+    if (!hit || hit.ground) return;
+    const id = S.world.get(hit.x, hit.y, hit.z);
+    if (!id) return;
+    const info = S.world.infoOf(id);
+    if (!info || !info.def) { toast('这个方块不在方块库里，无法吸取'); return; }
+    S.active = info.def;
+    S.props = Object.assign({}, info.props);
+    S.autoFacing = false;
+    renderPalette();
+    renderVariants();
+    toast('已吸取：' + info.def.name);
+  }
+
+  function undo() {
+    const op = S.undo.pop();
+    if (!op) { toast('没有可撤销的操作'); return; }
+    for (let i = op.edits.length - 1; i >= 0; i--) {
+      const e = op.edits[i];
+      S.world.set(e.x, e.y, e.z, e.before);
+    }
+    S.redo.push(op);
+    markDirtyUI();
+    toast('已撤销');
+  }
+
+  function redo() {
+    const op = S.redo.pop();
+    if (!op) { toast('没有可重做的操作'); return; }
+    for (let i = 0; i < op.edits.length; i++) {
+      const e = op.edits[i];
+      S.world.set(e.x, e.y, e.z, e.after);
+    }
+    S.undo.push(op);
+    markDirtyUI();
+  }
+
+  /* ---------------- 选区 ---------------- */
+  function selBounds() {
+    const a = S.sel.a, b = S.sel.b;
+    if (!a || !b) return null;
+    return {
+      x0: Math.min(a[0], b[0]), y0: Math.min(a[1], b[1]), z0: Math.min(a[2], b[2]),
+      x1: Math.max(a[0], b[0]), y1: Math.max(a[1], b[1]), z1: Math.max(a[2], b[2])
+    };
+  }
+
+  function setCorner(which) {
+    if (!S.hover || S.hover.ground) { toast('准星要指向一个已有方块（或已建好的建筑）'); return; }
+    S.sel[which] = [S.hover.x, S.hover.y, S.hover.z];
+    // 选区变了：重新夹紧 2D 层范围，并更新「2D 编辑」按钮可用状态
+    clampLayer();
+    updateModeUI();
+    markDirtyUI();
+    updateOverlay(true);
+    if (selBounds()) {
+      const b = selBounds();
+      toast((which === 'a' ? 'A' : 'B') + ' 点已设：' + (b.x1 - b.x0 + 1) + '×' + (b.y1 - b.y0 + 1) + '×' + (b.z1 - b.z0 + 1));
+    }
+  }
+
+  function copySelection() {
+    const b = selBounds();
+    if (!b) { toast('请先用 1 / 2 设置选区两个角'); return; }
+    const region = S.world.extract(b.x0, b.y0, b.z0, b.x1, b.y1, b.z1);
+    S.clipboard = Tpl.fromRegion(region, '剪贴板');
+    startStamp(S.clipboard);
+    toast('已复制 ' + S.clipboard.blocks.length + ' 个方块，左键贴到目标位置');
+  }
+
+  function fillSelection(overwrite) {
+    const b = selBounds();
+    if (!b) { toast('请先设置选区'); return; }
+    const def = S.active;
+    if (!def) { toast('请先选方块'); return; }
+    const props = activePropsForPlacement(def);
+    const st = stateFor(def, props);
+    startOp();
+    let n = 0;
+    for (let y = b.y0; y <= b.y1; y++) {
+      for (let z = b.z0; z <= b.z1; z++) {
+        for (let x = b.x0; x <= b.x1; x++) {
+          if (!overwrite && S.world.get(x, y, z) !== 0) continue;
+          if (setBlock(x, y, z, st)) n++;
+        }
+      }
+    }
+    endOp('填充');
+    toast('填充了 ' + n + ' 个方块');
+  }
+
+  function clearSelection() {
+    const b = selBounds();
+    if (!b) { toast('请先设置选区'); return; }
+    startOp();
+    let n = 0;
+    for (let y = b.y0; y <= b.y1; y++) {
+      for (let z = b.z0; z <= b.z1; z++) {
+        for (let x = b.x0; x <= b.x1; x++) {
+          if (S.world.get(x, y, z) !== 0) { setBlock(x, y, z, null); n++; }
+        }
+      }
+    }
+    endOp('清空选区');
+    toast('清除了 ' + n + ' 个方块');
+  }
+
+  /* ---------------- 模板 / 粘贴 ---------------- */
+  function startStamp(tpl, name) {
+    S.stamp = { tpl: tpl, yaw: 0, mirrored: null, name: name || tpl.name };
+    needsGhostRebuild = true;
+    updateStampBase();
+    updateHud();
+    markDirtyUI();
+  }
+
+  function cancelStamp() {
+    S.stamp = null;
+    S.stampBase = null;
+    renderer.setGhost(null);
+    S.brushGhostSig = '';
+    updateHud();
+    markDirtyUI();
+  }
+
+  /** 没在贴模板时，用半透明方块把笔刷形状画在准星处 */
+  function updateBrushGhost() {
+    if (!renderer) return;
+    if (S.stamp) return;
+    const hoverKey = S.hover ? [S.hover.x, S.hover.y, S.hover.z, S.hover.nx, S.hover.ny, S.hover.nz].join(',') : '';
+    const sig = S.mode + '|' + hoverKey + '|' + S.brush.shape + '|' + S.brush.size + '|' + S.brush.density + '|' +
+      S.brush.hollow + '|' + S.brush.customId + '|' + (S.active ? S.active.id : '') + '|' + JSON.stringify(S.props) +
+      '|' + (S.mode === '2d' ? JSON.stringify(S.layer) : '');
+    if (sig === S.brushGhostSig) return;
+    S.brushGhostSig = sig;
+
+    if (!S.hover || !S.active) { renderer.setGhost(null); return; }
+
+    let cells;
+    if (S.mode === '2d') {
+      // 2D：预览"这一次会画到哪一片格子"，含竖直方向按编辑层数拉伸的部分
+      cells = brushCells2D(S.hover);
+    } else {
+      const base = [S.hover.x + S.hover.nx, S.hover.y + S.hover.ny, S.hover.z + S.hover.nz];
+      cells = MCBrush.cellsFor(currentBrush(), base[0], base[1], base[2]);
+    }
+    if (!cells.length || cells.length > 3000) { renderer.setGhost(null); return; }
+    const stateId = S.world.intern(stateFor(S.active, activePropsForPlacement(S.active)));
+    const items = new Array(cells.length);
+    for (let i = 0; i < cells.length; i++) {
+      items[i] = { x: cells[i][0], y: cells[i][1], z: cells[i][2], stateId: stateId };
+    }
+    try { renderer.setGhost(Mesh.buildList(S.world, items)); }
+    catch (e) { renderer.setGhost(null); }
+  }
+
+  function updateStampBase() {
+    if (!S.stamp) return;
+    if (S.hover) S.stampBase = [S.hover.x + S.hover.nx, S.hover.y + S.hover.ny, S.hover.z + S.hover.nz];
+    else S.stampBase = [0, 0, 0];
+    if (needsGhostRebuild) {
+      needsGhostRebuild = false;
+      buildGhost();
+    }
+  }
+
+  function rotateStamp() {
+    if (!S.stamp) { toast('先选一个模板或复制选区'); return; }
+    S.stamp.tpl = Tpl.rotate(S.stamp.tpl, 1);
+    S.stamp.yaw = (S.stamp.yaw + 1) % 4;
+    needsGhostRebuild = true;
+    updateStampBase();
+    toast('旋转 90°');
+  }
+
+  function mirrorStamp() {
+    if (!S.stamp) { toast('先选一个模板或复制选区'); return; }
+    S.stamp.tpl = Tpl.mirror(S.stamp.tpl, 'x');
+    S.stamp.mirrored = S.stamp.mirrored === 'x' ? null : 'x';
+    needsGhostRebuild = true;
+    updateStampBase();
+    toast('左右镜像');
+  }
+
+  function buildGhost() {
+    if (!S.stamp) { renderer.setGhost(null); return; }
+    const tpl = S.stamp.tpl;
+    const items = tpl.blocks.map(([x, y, z, p]) => ({ x, y, z, stateId: S.world.intern(tpl.palette[p]) }));
+    renderer.setGhost(Mesh.buildList(S.world, items));
+  }
+
+  function commitStamp() {
+    if (!S.stamp || !S.stampBase) return;
+    const tpl = S.stamp.tpl;
+    const o = S.stampBase;
+    const keep = $('#keepExisting').checked;
+    startOp();
+    let n = 0;
+    for (const b of Tpl.blocksOf(tpl, o)) {
+      if (keep && S.world.get(b.x, b.y, b.z) !== 0) continue;
+      if (setBlock(b.x, b.y, b.z, b.state)) n++;
+    }
+    endOp('粘贴模板');
+    toast('粘贴了 ' + n + ' 个方块');
+    cancelStamp();
+  }
+
+  /* ---------------- 模板库 ---------------- */
+  function loadTemplates() {
+    try {
+      const raw = localStorage.getItem(TEMPLATE_KEY);
+      S.tpls = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(S.tpls)) S.tpls = [];
+    } catch (e) { S.tpls = []; }
+  }
+
+  function persistTemplates() {
+    try { localStorage.setItem(TEMPLATE_KEY, JSON.stringify(S.tpls)); }
+    catch (e) { toast('模板库保存失败（浏览器存储已满）'); }
+  }
+
+  function saveSelectionAsTemplate() {
+    const b = selBounds();
+    if (!b) { toast('请先设置选区，再把选区存成模板'); return; }
+    const region = S.world.extract(b.x0, b.y0, b.z0, b.x1, b.y1, b.z1);
+    const name = prompt('给这个模板起个名字（例如：窗-双扇、门框-拱形）', '新模板');
+    if (name === null) return;
+    const tpl = Tpl.fromRegion(region, name || '新模板');
+    S.tpls.unshift(tpl);
+    if (S.tpls.length > 60) S.tpls.length = 60;
+    persistTemplates();
+    renderTemplates();
+    toast('已保存模板：' + tpl.name);
+  }
+
+  /* ---------------- 模板库导出 / 导入 ---------------- */
+  function templatesToJSON() {
+    return JSON.stringify({
+      format: 'mcb-templates',
+      version: 1,
+      templates: S.tpls.map(t => JSON.parse(Tpl.toJson(t)))
+    });
+  }
+
+  function mergeTemplates(obj) {
+    if (!obj || obj.format !== 'mcb-templates' || !Array.isArray(obj.templates)) {
+      throw new Error('不是模板库文件');
+    }
+    let added = 0;
+    for (const item of obj.templates) {
+      if (!item || !item.palette || !item.blocks || !item.size) continue;
+      const tpl = Tpl.fromJson(item);
+      tpl.id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) + added;
+      S.tpls.unshift(tpl);
+      added++;
+      if (S.tpls.length > 60) S.tpls.length = 60;
+    }
+    persistTemplates();
+    renderTemplates();
+    return added;
+  }
+
+  function exportTemplates() {
+    if (!S.tpls.length) { toast('模板库是空的'); return; }
+    download(templatesToJSON(), '方块工坊-模板库-' + timestamp() + '.json', 'application/json');
+    toast('已导出 ' + S.tpls.length + ' 个模板');
+  }
+
+  async function importTemplatesFile(file) {
+    try {
+      const text = await file.text();
+      const n = mergeTemplates(JSON.parse(text));
+      toast('导入 ' + n + ' 个模板');
+    } catch (e) {
+      toast('模板库导入失败：' + e.message);
+    }
+  }
+
+  function renderTemplates() {
+    const box = $('#tplList');
+    box.innerHTML = '';
+    if (!S.tpls.length) {
+      const d = document.createElement('div');
+      d.className = 'tplEmpty';
+      d.textContent = '还没有模板。框选一块区域后点「存选区为模板」，就能反复使用门框、窗之类的构件。';
+      box.appendChild(d);
+      return;
+    }
+    for (const tpl of S.tpls) {
+      const el = document.createElement('div');
+      el.className = 'tpl';
+      const cv = document.createElement('canvas');
+      cv.width = 128; cv.height = 96;
+      el.appendChild(cv);
+      const nm = document.createElement('div');
+      nm.className = 'tname';
+      nm.textContent = tpl.name + ' (' + tpl.size.x + '×' + tpl.size.y + '×' + tpl.size.z + ')';
+      el.appendChild(nm);
+      const del = document.createElement('button');
+      del.className = 'tdel';
+      del.textContent = '×';
+      del.title = '删除模板';
+      del.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        S.tpls = S.tpls.filter(t => t !== tpl);
+        persistTemplates();
+        renderTemplates();
+      });
+      el.appendChild(del);
+      el.addEventListener('click', () => {
+        startStamp(Tpl.fromJson(JSON.parse(Tpl.toJson(tpl))), tpl.name);
+        toast('模板已跟随准星，左键确认，R 旋转，Esc 取消');
+      });
+      box.appendChild(el);
+      try { Tpl.renderThumb(cv, tpl); } catch (e) { /* 忽略缩略图错误 */ }
+    }
+  }
+
+  /* ---------------- 笔刷 ---------------- */
+  const CUSTOM_BRUSH_KEY = 'mcb.brushes.v1';
+
+  function loadCustomBrushes() {
+    try {
+      const raw = localStorage.getItem(CUSTOM_BRUSH_KEY);
+      S.customBrushes = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(S.customBrushes)) S.customBrushes = [];
+    } catch (e) { S.customBrushes = []; }
+  }
+
+  function persistCustomBrushes() {
+    try { localStorage.setItem(CUSTOM_BRUSH_KEY, JSON.stringify(S.customBrushes)); } catch (e) { }
+  }
+
+  function currentBrush() {
+    const b = S.brush;
+    if (b.shape === 'custom') {
+      const c = S.customBrushes.filter(x => x.id === b.customId)[0];
+      return { shape: 'custom', offsets: c ? c.offsets : [], size: 1 };
+    }
+    return { shape: b.shape, size: b.size, density: b.density, hollow: b.hollow };
+  }
+
+  function customBrushName() {
+    const c = S.customBrushes.filter(x => x.id === S.brush.customId)[0];
+    return c ? c.name : '未选择';
+  }
+
+  function brushText() {
+    if (S.brush.shape === 'custom') return '自定义 ' + customBrushName();
+    return MCBrush.describe(S.brush);
+  }
+
+  function updateBrushLabel() {
+    const el = $('#brushLabel');
+    if (el) el.textContent = brushText();
+  }
+
+  function resetBrushGhost() { S.brushGhostSig = ''; }
+
+  function setBrushShape(shape) {
+    S.brush.shape = shape;
+    if (shape === 'custom' && !S.brush.customId && S.customBrushes.length) {
+      S.brush.customId = S.customBrushes[0].id;
+    }
+    resetBrushGhost();
+    updateBrushLabel();
+    renderBrushDialog();
+  }
+
+  function renderBrushDialog() {
+    if (!$('#brushDlg')) return;
+    $$('#brushShapes button').forEach(b => b.classList.toggle('on', b.getAttribute('data-shape') === S.brush.shape));
+    $('#brushSize').value = String(S.brush.size);
+    $('#brushSizeVal').textContent = S.brush.size;
+    $('#brushDensity').value = String(Math.round(S.brush.density * 100));
+    $('#brushDensityVal').textContent = Math.round(S.brush.density * 100) + '%';
+    $('#brushHollow').checked = !!S.brush.hollow;
+    $('#densityField').hidden = S.brush.shape !== 'irregular';
+    $('#customField').hidden = S.brush.shape !== 'custom';
+
+    const tips = {
+      cube: '方块笔刷：一次画一个立方体。',
+      sphere: '球形笔刷：画球，立方体的角会被削掉。',
+      cylinder: '圆柱笔刷：上下平齐的圆盘柱，适合做树冠、柱子。',
+      irregular: '不规则笔刷：在球体内随机取点，密度越高越满，适合碎石堆、植被、自然地形。',
+      custom: '自定义笔刷：形状取自你框选的那块区域，刷出来用什么方块由手上选的方块决定。'
+    };
+    $('#brushTip').textContent = tips[S.brush.shape] || '';
+    renderBrushChips();
+  }
+
+  function renderBrushChips() {
+    const box = $('#brushList');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!S.customBrushes.length) {
+      const d = document.createElement('div');
+      d.className = 'hint';
+      d.textContent = '还没有自定义笔刷。';
+      box.appendChild(d);
+      return;
+    }
+    for (const c of S.customBrushes) {
+      const chip = document.createElement('span');
+      chip.className = 'chip' + (c.id === S.brush.customId ? ' on' : '');
+      const label = document.createElement('span');
+      label.textContent = c.name + ' (' + c.offsets.length + ')';
+      chip.appendChild(label);
+      chip.addEventListener('click', () => {
+        S.brush.shape = 'custom';
+        S.brush.customId = c.id;
+        resetBrushGhost();
+        updateBrushLabel();
+        renderBrushDialog();
+      });
+      const del = document.createElement('span');
+      del.className = 'x';
+      del.textContent = '×';
+      del.title = '删除这个笔刷';
+      del.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        S.customBrushes = S.customBrushes.filter(x => x.id !== c.id);
+        if (S.brush.customId === c.id) S.brush.customId = S.customBrushes.length ? S.customBrushes[0].id : null;
+        persistCustomBrushes();
+        resetBrushGhost();
+        updateBrushLabel();
+        renderBrushDialog();
+      });
+      chip.appendChild(del);
+      box.appendChild(chip);
+    }
+  }
+
+  function brushFromSelection() {
+    const b = selBounds();
+    if (!b) { toast('请先用 1 / 2 框选一块区域'); return; }
+    const blocks = [];
+    for (let y = b.y0; y <= b.y1; y++) {
+      for (let z = b.z0; z <= b.z1; z++) {
+        for (let x = b.x0; x <= b.x1; x++) {
+          if (S.world.get(x, y, z) !== 0) blocks.push({ x: x, y: y, z: z });
+        }
+      }
+    }
+    if (!blocks.length) { toast('选区里没有方块'); return; }
+    if (blocks.length > 4000) { toast('选区太大（' + blocks.length + ' 格），笔刷最多 4000 格'); return; }
+    const offsets = MCBrush.offsetsFromBlocks(blocks);
+    const nameEl = $('#brushName');
+    const name = ((nameEl && nameEl.value) || '').trim() || ('笔刷 ' + (S.customBrushes.length + 1));
+    const item = {
+      id: 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      name: name,
+      offsets: offsets
+    };
+    S.customBrushes.unshift(item);
+    if (S.customBrushes.length > 24) S.customBrushes.length = 24;
+    persistCustomBrushes();
+    S.brush.shape = 'custom';
+    S.brush.customId = item.id;
+    if (nameEl) nameEl.value = '';
+    resetBrushGhost();
+    updateBrushLabel();
+    renderBrushDialog();
+    toast('笔刷「' + name + '」已创建（' + offsets.length + ' 格）');
+  }
+
+  function adjustBrushSize(delta) {
+    let size = S.brush.size + delta;
+    if (size < 1) size = 1;
+    if (size > 15) size = 15;
+    if (size % 2 === 0) size += (delta > 0 ? 1 : -1);
+    S.brush.size = Math.max(1, Math.min(15, size));
+    resetBrushGhost();
+    updateBrushLabel();
+    renderBrushDialog();
+    toast('笔刷大小 ' + S.brush.size);
+  }
+
+  /* ---------------- 建筑框架 / 分享码 ---------------- */
+  function openFrameDialog() {
+    renderPresetCards();
+    $('#frameDlg').showModal();
+  }
+
+  function renderPresetCards() {
+    const box = $('#presetList');
+    if (!box || box.getAttribute('data-ready')) return;
+    box.setAttribute('data-ready', '1');
+    box.innerHTML = '';
+    for (const tpl of Presets.list()) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const cv = document.createElement('canvas');
+      cv.width = 132;
+      cv.height = 96;
+      card.appendChild(cv);
+      const nm = document.createElement('div');
+      nm.className = 'cname';
+      nm.textContent = tpl.name;
+      card.appendChild(nm);
+      const cat = document.createElement('div');
+      cat.className = 'ccat';
+      cat.textContent = tpl.cat + ' · ' + tpl.blocks.length + ' 格';
+      card.appendChild(cat);
+      card.addEventListener('click', () => {
+        $('#frameDlg').close();
+        startStamp(Tpl.fromJson(JSON.parse(Tpl.toJson(tpl))), tpl.name);
+        toast('「' + tpl.name + '」跟着准星了，左键确认、R 旋转');
+      });
+      box.appendChild(card);
+      try { Tpl.renderThumb(cv, tpl); } catch (e) { }
+    }
+  }
+
+  async function generateShareCode() {
+    const b = selBounds();
+    const bounds = b || S.world.bounds();
+    if (!bounds) { toast('世界还是空的，先搭点东西'); return; }
+    const region = S.world.extract(bounds.x0, bounds.y0, bounds.z0, bounds.x1, bounds.y1, bounds.z1);
+    const tpl = Tpl.fromRegion(region, S.projectName + (b ? ' 选区' : ' 整栋'));
+    try {
+      const code = await ShareCode.encodeTemplate(tpl);
+      $('#shareText').value = code;
+      $('#shareInfo').textContent =
+        '尺寸 ' + tpl.size.x + '×' + tpl.size.y + '×' + tpl.size.z +
+        '　方块 ' + tpl.blocks.length + ' 个　分享码 ' + code.length + ' 字符' +
+        (b ? '' : '（没有选区，导出的是整栋建筑）');
+    } catch (e) {
+      toast('生成失败：' + e.message);
+    }
+  }
+
+  async function importShareCode() {
+    const code = ($('#shareText').value || '').trim();
+    if (!code) { toast('先把分享码粘进框里'); return; }
+    try {
+      const tpl = await ShareCode.decodeTemplate(code);
+      S.tpls.unshift(tpl);
+      if (S.tpls.length > 60) S.tpls.length = 60;
+      persistTemplates();
+      renderTemplates();
+      $('#frameDlg').close();
+      startStamp(tpl, tpl.name);
+      toast('已导入「' + tpl.name + '」，左键贴到建筑上');
+    } catch (e) {
+      $('#shareInfo').textContent = '导入失败：' + e.message;
+    }
+  }
+
+  /* ---------------- 模式：建造 / 选区 / 2D 分层 ---------------- */
+  function setMode(m) {
+    if (m === '2d') {
+      if (!selBounds()) { toast('先在「选区」里框选一个区域，再进 2D 编辑'); return; }
+      enter2D();
+    } else {
+      if (S.mode === '2d') exit2D();
+      S.mode = m;
+    }
+    updateModeUI();
+    updateHud();
+    updateOverlay(true);
+  }
+
+  function enter2D() {
+    const b = selBounds();
+    if (!b) return;
+    S.mode = '2d';
+    S.cam.pitch = -1.56;
+    S.cam.yaw = 0;
+    const span = Math.max(b.x1 - b.x0 + 1, b.z1 - b.z0 + 1);
+    const cx = (b.x0 + b.x1 + 1) / 2;
+    const cz = (b.z0 + b.z1 + 1) / 2;
+    S.cam.eye = [cx, b.y1 + 2 + Math.max(8, span * 1.15), cz];
+    S.layer.pos = 0;
+    clampLayer();
+    toast('2D 编辑：滚轮翻层，Ctrl+滚轮缩放，左键拆、右键放');
+  }
+
+  function exit2D() {
+    S.mode = 'build';
+    S.cam.pitch = -0.62;
+    S.cam.yaw = -Math.PI * 0.75;
+    const b = selBounds();
+    if (b) {
+      const span = Math.max(b.x1 - b.x0 + 1, b.z1 - b.z0 + 1);
+      S.cam.eye = [b.x1 + span * 0.9 + 8, b.y1 + span * 0.7 + 8, b.z1 + span * 0.9 + 8];
+    }
+  }
+
+  function updateModeUI() {
+    const btn = { build: $('#btnModeBuild'), select: $('#btnModeSelect'), '2d': $('#btnMode2D') };
+    if (!btn.build) return;
+    Object.keys(btn).forEach(k => btn[k] && btn[k].classList.toggle('on', S.mode === k));
+    btn['2d'].disabled = !selBounds();
+    $('#layerSection').hidden = S.mode !== '2d';
+    updateLayerUI();
+  }
+
+  function updateLayerUI() {
+    const info = $('#layerInfo');
+    if (!info) return;
+    const lr = layerRange();
+    if (!lr) { info.textContent = '还没有选区'; return; }
+    const from = lr.pos + 1, to = lr.pos + lr.count;
+    info.innerHTML = (S.layer.anchor === 'top' ? '从顶往下 ' : '从底往上 ') +
+      '第 <b>' + from + '~' + to + '</b> 层 / 共 ' + lr.total + ' 层　Y = <b>' + lr.y0 + '~' + lr.y1 + '</b>';
+    const num = $('#layerCountNum');
+    if (num) num.value = String(lr.count);
+    const val = $('#layerCountVal');
+    if (val) val.textContent = lr.count;
+    $('#btnLayerFromBottom').classList.toggle('on', S.layer.anchor !== 'top');
+    $('#btnLayerFromTop').classList.toggle('on', S.layer.anchor === 'top');
+    updateOverlay(true);
+  }
+
+  function setLayerCount(n) {
+    const b = selBounds();
+    const H = b ? b.y1 - b.y0 + 1 : 1;
+    S.layer.count = Math.max(1, Math.min(n | 0 || 1, H));
+    clampLayer();
+    updateLayerUI();
+    updateHud();
+  }
+
+  /** delta > 0 表示往上一层（+Y），两种计数方向都按"世界高度"理解 */
+  function moveLayer(delta) {
+    const d = S.layer.anchor === 'top' ? -delta : delta;
+    S.layer.pos = (S.layer.pos | 0) + d;
+    clampLayer();
+    updateLayerUI();
+    updateHud();
+    updateHover();
+  }
+
+  /** 切换从哪一端开始数：回到该端的第一层（滚轮/按钮都从这一端往里走） */
+  function setLayerAnchor(a) {
+    if (!selBounds()) return;
+    S.layer.anchor = a === 'top' ? 'top' : 'bottom';
+    S.layer.pos = 0;
+    clampLayer();
+    updateLayerUI();
+    updateHud();
+    updateHover();
+  }
+
+  /**
+   * 2D 笔刷：先在水平面上取笔刷形状（footprint），
+   * 再沿编辑层数竖直拉伸——即"画一层平面图，厚度 = 编辑层数"
+   */
+  function brushCells2D(cell) {
+    const lr = layerRange();
+    if (!lr) return [];
+    const flat = MCBrush.cellsFor(currentBrush(), cell.x, cell.y, cell.z)
+      .filter(([x, y, z]) => y === cell.y && x >= lr.sel.x0 && x <= lr.sel.x1 && z >= lr.sel.z0 && z <= lr.sel.z1);
+    const out = [];
+    for (const [x, , z] of flat) {
+      for (let y = lr.y0; y <= lr.y1; y++) out.push([x, y, z]);
+    }
+    return out;
+  }
+
+  function placeAt2D() {
+    const lr = layerRange();
+    if (!lr) return;
+    const def = S.active;
+    if (!def) { toast('请先在左边选一个方块'); return; }
+    const cell = pick2D();
+    if (!cell) { toast('把光标移到选区上方'); return; }
+    const props = activePropsForPlacement(def);
+    startOp();
+    let n = 0;
+    for (const [x, y, z] of brushCells2D(cell)) {
+      if (S.world.get(x, y, z) !== 0) continue;
+      if (def.shape === 'door') {
+        // 门要占两格：下半在当前位置，上半补在它上面
+        if (setBlock(x, y, z, stateFor(def, Object.assign({}, props, { half: 'lower' })))) n++;
+        const id2 = S.world.get(x, y + 1, z);
+        if (!id2) setBlock(x, y + 1, z, stateFor(def, Object.assign({}, props, { half: 'upper' })));
+      } else if (setBlock(x, y, z, stateFor(def, props))) {
+        n++;
+      }
+    }
+    endOp('2D 放置');
+    if (!n) toast('当前层这里已经有方块了');
+  }
+
+  function breakAt2D() {
+    const lr = layerRange();
+    if (!lr) return;
+    const cell = pick2D();
+    if (!cell) return;
+    startOp();
+    let n = 0;
+    for (const [x, y, z] of brushCells2D(cell)) {
+      const id = S.world.get(x, y, z);
+      if (id === 0) continue;
+      const info = S.world.infoOf(id);
+      setBlock(x, y, z, null);
+      n++;
+      if (info && info.def && info.def.shape === 'door') {
+        if (info.props.half === 'upper') setBlock(x, y - 1, z, null);
+        else setBlock(x, y + 1, z, null);
+      }
+    }
+    endOp('2D 拆除');
+  }
+
+  /* ---------------- 导入导出 ---------------- */
+  function currentRegion(useSelection) {
+    const b = useSelection ? selBounds() : null;
+    const bounds = b || S.world.bounds();
+    if (!bounds) return null;
+    return S.world.extract(bounds.x0, bounds.y0, bounds.z0, bounds.x1, bounds.y1, bounds.z1);
+  }
+
+  async function doExport(kind) {
+    const onlySel = $('#onlySel').checked;
+    if (onlySel && !selBounds()) { toast('勾选了「只导出选区」，但还没有选区'); return; }
+    const region = currentRegion(onlySel);
+    if (!region) { toast('这个世界还是空的，先搭点东西吧'); return; }
+    const meta = {
+      name: S.projectName,
+      author: '方块工坊',
+      description: '由方块工坊生成',
+      dataVersion: Schem.DATA_VERSION
+    };
+    const base = (S.projectName || 'building').replace(/[\\/:*?"<>|]/g, '_') + '-' + timestamp();
+    try {
+      if (kind === 'json') {
+        const text = Schem.projectToJson(region, S.projectName);
+        download(text, base + '.json', 'application/json');
+        S.savedSignature = S.world.signature;
+        toast('已导出工程 .json');
+        return;
+      }
+      let bytes, ext, label;
+      if (kind === 'litematic') {
+        bytes = await NBT.gzip(Schem.buildLitematic(region, meta));
+        ext = '.litematic'; label = '投影模组文件';
+      } else if (kind === 'schem') {
+        bytes = await NBT.gzip(Schem.buildSchem(region, meta));
+        ext = '.schem'; label = 'WorldEdit 原理图';
+      } else if (kind === 'nbt') {
+        if (region.sx > 48 || region.sy > 48 || region.sz > 48) {
+          toast('结构方块最多 48×48×48，当前 ' + region.sx + '×' + region.sy + '×' + region.sz);
+        }
+        bytes = await NBT.gzip(Schem.buildStructure(region, meta));
+        ext = '.nbt'; label = '结构方块文件';
+      }
+      download(bytes, base + ext);
+      toast('已导出' + label + '：' + region.sx + '×' + region.sy + '×' + region.sz);
+    } catch (e) {
+      console.error(e);
+      toast('导出失败：' + e.message);
+    }
+  }
+
+  async function importFile(file) {
+    try {
+      toast('正在读取 ' + file.name + ' …');
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const region = await Schem.parseAny(file.name, buf);
+      const volume = region.sx * region.sy * region.sz;
+      if (volume > 8000000) {
+        toast('这个文件太大了（' + volume + ' 格），可能会卡住');
+      }
+      const b = S.world.bounds();
+      const ox = b ? b.x1 + 6 - region.x0 : -region.x0;
+      const oy = -region.y0;
+      const oz = -region.z0;
+      const edits = S.world.apply(region, ox, oy, oz);
+      S.undo.push({ label: '导入', edits });
+      S.redo.length = 0;
+      if (region.meta && region.meta.name && S.projectName === '未命名建筑') {
+        S.projectName = region.meta.name;
+      }
+      markDirtyUI();
+      // 把视角移到导入内容附近
+      const cx = ox + region.x0 + region.sx / 2;
+      const cz = oz + region.z0 + region.sz / 2;
+      const cy = oy + region.y0 + region.sy / 2;
+      S.cam.eye = [cx + region.sx * 0.9 + 6, cy + region.sy * 0.8 + 6, cz + region.sz * 0.9 + 6];
+      toast('已导入：' + region.sx + '×' + region.sy + '×' + region.sz + '（' + (region.meta ? region.meta.format : '') + '）');
+    } catch (e) {
+      console.error(e);
+      toast('导入失败：' + e.message);
+    }
+  }
+
+  async function openProject(file) {
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const region = await Schem.parseAny(file.name, buf);
+      if (!confirm('打开工程会替换当前内容，继续吗？')) return;
+      resetWorld();
+      // 各格式的 region 已自带原点坐标（工程 JSON 会保存 origin），直接按原坐标落位
+      const edits = S.world.apply(region, 0, 0, 0);
+      S.undo = []; S.redo = [];
+      S.projectName = (region.meta && region.meta.name) || '未命名建筑';
+      markDirtyUI();
+      const bounds = S.world.bounds();
+      if (bounds) {
+        S.cam.eye = [bounds.x1 + 8, Math.max(bounds.y1 + 6, 10), bounds.z1 + 8];
+      }
+      toast('工程已打开');
+    } catch (e) {
+      console.error(e);
+      toast('打开失败：' + e.message);
+    }
+  }
+
+  /* ---------------- 世界重置 ---------------- */
+  function resetWorld() {
+    // 清掉渲染缓存
+    for (const ck of Array.from(renderer.chunks.keys())) renderer.removeChunk(ck);
+    S.world = new World();
+    S.world.markAllDirty();
+    S.sel = { a: null, b: null };
+    S.undo = []; S.redo = [];
+    S.clipboard = null;
+    cancelStamp();
+    markDirtyUI();
+  }
+
+  /* ---------------- 相机 ---------------- */
+  function updateCamera(dt) {
+    const k = S.keys;
+    const fast = k.has('Control') ? 3 : 1;
+    const slow = k.has('Alt') ? 0.3 : 1;
+    const speed = S.cam.speed * fast * slow;
+
+    // 2D 俯视模式：WASD 平移地图（东=右、北=上），Space/Shift 调高度
+    if (S.mode === '2d') {
+      let mx = 0, mz = 0, my = 0;
+      if (k.has('w') || k.has('W') || k.has('ArrowUp')) mz -= 1;
+      if (k.has('s') || k.has('S') || k.has('ArrowDown')) mz += 1;
+      if (k.has('d') || k.has('D') || k.has('ArrowRight')) mx += 1;
+      if (k.has('a') || k.has('A') || k.has('ArrowLeft')) mx -= 1;
+      if (k.has(' ')) my += 1;
+      if (k.has('Shift')) my -= 1;
+      if (!mx && !mz && !my) return;
+      const s = speed * dt;
+      S.cam.eye[0] += mx * s;
+      S.cam.eye[2] += mz * s;
+      S.cam.eye[1] = Math.max(2, S.cam.eye[1] + my * s * 1.5);
+      updateHover();
+      return;
+    }
+
+    const dir = camDir();
+    let fx = dir[0], fz = dir[2];
+    const fl = Math.hypot(fx, fz) || 1;
+    fx /= fl; fz /= fl;
+    const rx = -fz, rz = fx;
+
+    let mx = 0, my = 0, mz = 0;
+    if (k.has('w') || k.has('W') || k.has('ArrowUp')) { mx += fx; mz += fz; }
+    if (k.has('s') || k.has('S') || k.has('ArrowDown')) { mx -= fx; mz -= fz; }
+    if (k.has('d') || k.has('D') || k.has('ArrowRight')) { mx += rx; mz += rz; }
+    if (k.has('a') || k.has('A') || k.has('ArrowLeft')) { mx -= rx; mz -= rz; }
+    if (k.has(' ')) my += 1;
+    if (k.has('Shift')) my -= 1;
+
+    const l = Math.hypot(mx, my, mz);
+    if (l > 0) {
+      const s = (speed * dt) / l;
+      S.cam.eye[0] += mx * s;
+      S.cam.eye[1] += my * s;
+      S.cam.eye[2] += mz * s;
+      updateHover();
+    }
+  }
+
+  /* ---------------- 叠层线框 ---------------- */
+  function pushBox(arr, x0, y0, z0, x1, y1, z1, c) {
+    const p = [
+      [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1],
+      [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]
+    ];
+    const e = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]];
+    for (const [a, b] of e) {
+      arr.push(p[a][0], p[a][1], p[a][2], c[0], c[1], c[2]);
+      arr.push(p[b][0], p[b][1], p[b][2], c[0], c[1], c[2]);
+    }
+  }
+
+  function updateOverlay(force) {
+    const lrSig = S.mode === '2d' ? (function () {
+      const lr = layerRange();
+      return lr ? lr.y0 + ',' + lr.y1 : '';
+    })() : '';
+    const sig = [
+      S.mode, lrSig,
+      S.hover ? [S.hover.x, S.hover.y, S.hover.z, S.hover.nx, S.hover.ny, S.hover.nz].join(',') : '',
+      S.sel.a ? S.sel.a.join(',') : '', S.sel.b ? S.sel.b.join(',') : '',
+      S.stampBase ? S.stampBase.join(',') : '',
+      S.stamp ? (S.stamp.tpl.size.x + 'x' + S.stamp.tpl.size.y + 'x' + S.stamp.tpl.size.z) : ''
+    ].join('|');
+    if (!force && sig === S.overlaySig) return;
+    S.overlaySig = sig;
+
+    const arr = [];
+    const b = selBounds();
+    if (b) pushBox(arr, b.x0, b.y0, b.z0, b.x1 + 1, b.y1 + 1, b.z1 + 1, [0.35, 0.72, 1.0]);
+    if (S.mode === '2d') {
+      const lr = layerRange();
+      if (lr) pushBox(arr, b.x0, lr.y0, b.z0, b.x1 + 1, lr.y1 + 1, b.z1 + 1, [0.95, 0.72, 0.32]);
+    }
+    if (S.hover && !S.stamp) {
+      const h = S.hover;
+      pushBox(arr, h.x + 0.002, h.y + 0.002, h.z + 0.002, h.x + 0.998, h.y + 0.998, h.z + 0.998, [1, 1, 1]);
+    }
+    if (S.stamp && S.stampBase) {
+      const o = S.stampBase, sz = S.stamp.tpl.size;
+      pushBox(arr, o[0], o[1], o[2], o[0] + sz.x, o[1] + sz.y, o[2] + sz.z, [0.95, 0.72, 0.32]);
+    }
+    renderer.setOverlay(new Float32Array(arr));
+  }
+
+  /* ---------------- 界面 ---------------- */
+  let currentCat = '全部';
+  let searchText = '';
+
+  function renderCategories() {
+    const box = $('#cats');
+    box.innerHTML = '';
+    for (const c of Blocks.CATS) {
+      const b = document.createElement('button');
+      b.textContent = c;
+      if (c === currentCat) b.classList.add('on');
+      b.addEventListener('click', () => { currentCat = c; renderCategories(); renderPalette(); });
+      box.appendChild(b);
+    }
+  }
+
+  function renderPalette() {
+    const box = $('#palette');
+    box.innerHTML = '';
+    const q = searchText.trim().toLowerCase();
+    const frag = document.createDocumentFragment();
+    for (const e of Blocks.list) {
+      if (currentCat !== '全部' && e.cat !== currentCat) continue;
+      if (q && e.name.toLowerCase().indexOf(q) < 0 && e.short.indexOf(q) < 0) continue;
+      const el = document.createElement('div');
+      el.className = 'blk';
+      if (S.active === e) el.classList.add('on');
+      const i = document.createElement('i');
+      i.style.background = e.color;
+      const sp = document.createElement('span');
+      sp.textContent = e.name;
+      el.appendChild(i); el.appendChild(sp);
+      el.title = e.id;
+      el.addEventListener('click', () => {
+        S.active = e;
+        S.props = Blocks.defaultProps(e);
+        renderPalette();
+        renderVariants();
+        updateHud();
+        if (isMobileLayout()) closeDrawers();
+      });
+      frag.appendChild(el);
+    }
+    box.appendChild(frag);
+  }
+
+  const PROP_LABELS = {
+    facing: { north: '北', east: '东', south: '南', west: '西' },
+    half: { bottom: '下', top: '上', lower: '下半', upper: '上半' },
+    axis: { y: '竖向', x: 'X 向', z: 'Z 向' },
+    type: { bottom: '下半', top: '上半', double: '满块' },
+    hinge: { left: '左开', right: '右开' },
+    open: { 'false': '关', 'true': '开' },
+    shape: { straight: '直', inner_left: '内左', inner_right: '内右', outer_left: '外左', outer_right: '外右' },
+    north: { 'false': '无', 'true': '连' }, east: { 'false': '无', 'true': '连' },
+    south: { 'false': '无', 'true': '连' }, west: { 'false': '无', 'true': '连' },
+    waterlogged: { 'false': '干', 'true': '含水' }
+  };
+  const PROP_NAMES = {
+    facing: '朝向', half: '上下', axis: '轴向', type: '位置', hinge: '合页',
+    open: '开合', shape: '形状', north: '北连', east: '东连', south: '南连',
+    west: '西连', waterlogged: '含水'
+  };
+
+  function renderVariants() {
+    const box = $('#variants');
+    box.innerHTML = '';
+    if (!S.active) {
+      box.innerHTML = '<div class="empty">在左侧选择一个方块开始建造</div>';
+      return;
+    }
+    const def = S.active;
+    const head = document.createElement('div');
+    head.className = 'vrow';
+    head.innerHTML = '<span class="vlabel" style="width:auto;flex:1">' + def.name + '</span>';
+    box.appendChild(head);
+
+    if (!def.props) {
+      const d = document.createElement('div');
+      d.className = 'empty';
+      d.textContent = '这个方块没有朝向选项';
+      box.appendChild(d);
+      return;
+    }
+
+    for (const key of Object.keys(def.props)) {
+      if (key === 'waterlogged') continue;
+      const opts = def.props[key];
+      const row = document.createElement('div');
+      row.className = 'vrow';
+      const lab = document.createElement('span');
+      lab.className = 'vlabel';
+      lab.textContent = PROP_NAMES[key] || key;
+      row.appendChild(lab);
+      for (const v of opts) {
+        const btn = document.createElement('button');
+        btn.textContent = (PROP_LABELS[key] && PROP_LABELS[key][v]) || v;
+        if (S.props[key] === v) btn.classList.add('on');
+        btn.addEventListener('click', () => {
+          S.props[key] = v;
+          if (key === 'facing') S.autoFacing = false;
+          renderVariants();
+        });
+        row.appendChild(btn);
+      }
+      box.appendChild(row);
+    }
+
+    if (def.props.facing) {
+      const row = document.createElement('label');
+      row.className = 'auto';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = S.autoFacing;
+      cb.addEventListener('change', () => { S.autoFacing = cb.checked; });
+      row.appendChild(cb);
+      row.appendChild(document.createTextNode('放置时自动朝向视角方向'));
+      box.appendChild(row);
+    }
+  }
+
+  function markDirtyUI() {
+    updateSelInfo();
+    updateStatus();
+    updateHud();
+  }
+
+  function updateSelInfo() {
+    const box = $('#selInfo');
+    const b = selBounds();
+    if (!b) {
+      box.innerHTML = '尚未选择区域<br><span style="color:#6c7a8c">把准星指向方块后按 <b>1</b> 设 A 点、<b>2</b> 设 B 点</span>';
+    } else {
+      const n = (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1) * (b.z1 - b.z0 + 1);
+      box.innerHTML =
+        'A <b>' + S.sel.a.join(', ') + '</b><br>' +
+        'B <b>' + S.sel.b.join(', ') + '</b><br>' +
+        '尺寸 <b>' + (b.x1 - b.x0 + 1) + ' × ' + (b.y1 - b.y0 + 1) + ' × ' + (b.z1 - b.z0 + 1) + '</b><br>' +
+        '体积 <b>' + n + '</b> 格';
+    }
+    const info = $('#exportInfo');
+    const bb = S.world.bounds();
+    if (!bb) info.textContent = '世界为空';
+    else {
+      info.textContent = '整体范围 ' + (bb.x1 - bb.x0 + 1) + ' × ' + (bb.y1 - bb.y0 + 1) + ' × ' + (bb.z1 - bb.z0 + 1) + '，共 ' + S.world.blockCount() + ' 个方块';
+    }
+  }
+
+  function updateStatus() {
+    const pos = S.hover ? S.hover.x + ', ' + S.hover.y + ', ' + S.hover.z : '—';
+    $('#stPos').textContent = '坐标 ' + pos;
+    $('#stBlock').textContent = '方块 ' + S.world.blockCount();
+    $('#stStats').textContent = (S.sel.a && S.sel.b) ? '选区 ' + (selBounds() ? (selBounds().x1 - selBounds().x0 + 1) + '×' + (selBounds().y1 - selBounds().y0 + 1) + '×' + (selBounds().z1 - selBounds().z0 + 1) : '') : '未选区';
+    const btnU = $('#btnUndo'), btnR = $('#btnRedo');
+    if (btnU) btnU.disabled = S.undo.length === 0;
+    if (btnR) btnR.disabled = S.redo.length === 0;
+  }
+
+  function updateHud() {
+    $('#hudPos').textContent = S.mouse.inside && S.hover ? S.hover.x + ', ' + S.hover.y + ', ' + S.hover.z : '—';
+    let target = '—';
+    if (S.hover && !S.hover.ground) {
+      const id = S.world.get(S.hover.x, S.hover.y, S.hover.z);
+      const info = id ? S.world.infoOf(id) : null;
+      target = info && info.def ? info.def.name : (info ? info.name.replace('minecraft:', '') : '—');
+    } else if (S.hover && S.hover.ground) target = '地面';
+    $('#hudTarget').textContent = target;
+    let mode = '放置 · ' + (S.active ? S.active.name : '未选');
+    if (S.stamp) mode = '粘贴「' + S.stamp.name + '」' + (S.stamp.yaw ? ' 旋转' + S.stamp.yaw * 90 + '°' : '') + (S.stamp.mirrored ? ' 镜像' : '');
+    if (S.mode === 'select') mode = '选区：右键 = 1 点（A），左键 = 2 点（B）';
+    if (S.mode === '2d') {
+      const lr = layerRange();
+      mode = lr ? ('2D 第 ' + (lr.y0 - lr.sel.y0 + 1) + '~' + (lr.y1 - lr.sel.y0 + 1) + ' 层（Y=' + lr.y0 + '~' + lr.y1 + '）') : '2D';
+    }
+    $('#hudMode').textContent = mode;
+  }
+
+  /* ---------------- 手机：抽屉面板 + 触屏手势 ---------------- */
+  function isMobileLayout() {
+    return window.matchMedia('(max-width: 860px)').matches;
+  }
+
+  function openDrawer(side) {
+    const left = $('#left'), right = $('#right'), bd = $('#backdrop');
+    if (!left || !right) return;
+    if (side === 'left') { left.classList.add('open'); right.classList.remove('open'); }
+    else { right.classList.add('open'); left.classList.remove('open'); }
+    if (bd) bd.classList.add('show');
+  }
+
+  function closeDrawers() {
+    const left = $('#left'), right = $('#right'), bd = $('#backdrop');
+    if (left) left.classList.remove('open');
+    if (right) right.classList.remove('open');
+    if (bd) bd.classList.remove('show');
+  }
+
+  function toggleDrawer(side) {
+    const el = $(side === 'left' ? '#left' : '#right');
+    if (!el) return;
+    if (el.classList.contains('open')) closeDrawers();
+    else openDrawer(side);
+  }
+
+  /** 触屏动作：轻点 = 放 / 长按 = 拆（选区模式下分别是 B / A 点） */
+  function doTouchAction(kind) {
+    if (!S.mouse.inside) return;
+    updateHover();
+    if (S.mode === 'select') { setCorner(kind === 'tap' ? 'b' : 'a'); return; }
+    if (S.mode === '2d') {
+      if (kind === 'tap') placeAt2D(); else breakAt2D();
+      return;
+    }
+    if (S.stamp && kind === 'tap') { commitStamp(); return; }
+    if (kind === 'tap') placeAt(S.hover);
+    else breakAt(S.hover);
+  }
+
+  function bindTouch() {
+    let gesture = null;      // 'one' | 'two'
+    let sx = 0, sy = 0, lx = 0, ly = 0, moved = 0, t0 = 0;
+    let longTimer = null, consumed = false;
+    let midX = 0, midY = 0, pinch = 0, pinchStartEye = 0;
+
+    const cancelLong = () => { if (longTimer) { clearTimeout(longTimer); longTimer = null; } };
+    const panK = () => Math.max(0.02, Math.abs(S.cam.eye[1]) * 0.004);
+
+    canvas.addEventListener('touchstart', (e) => {
+      if (!e.touches.length) return;
+      e.preventDefault();
+      const t0p = e.touches[0];
+      S.mouse.x = t0p.clientX;
+      S.mouse.y = t0p.clientY;
+      S.mouse.inside = true;
+      updateHover();
+
+      if (e.touches.length === 1) {
+        gesture = 'one';
+        sx = lx = t0p.clientX; sy = ly = t0p.clientY;
+        moved = 0; t0 = Date.now(); consumed = false;
+        cancelLong();
+        longTimer = setTimeout(() => {
+          longTimer = null;
+          if (moved < 12 && gesture === 'one') {
+            consumed = true;
+            doTouchAction('long');
+            if (navigator.vibrate) { try { navigator.vibrate(20); } catch (err) { } }
+          }
+        }, 450);
+      } else if (e.touches.length >= 2) {
+        cancelLong();
+        consumed = true;
+        gesture = 'two';
+        midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        pinch = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        pinchStartEye = S.cam.eye[1];
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', (e) => {
+      if (!e.touches.length) return;
+      e.preventDefault();
+
+      if (e.touches.length === 1 && gesture === 'one') {
+        const t = e.touches[0];
+        const dx = t.clientX - lx, dy = t.clientY - ly;
+        lx = t.clientX; ly = t.clientY;
+        moved += Math.abs(dx) + Math.abs(dy);
+        S.mouse.x = t.clientX; S.mouse.y = t.clientY;
+        if (moved > 12) {
+          cancelLong();
+          if (S.mode === '2d') {
+            const k = panK();
+            S.cam.eye[0] -= dx * k;
+            S.cam.eye[2] -= dy * k;
+          } else {
+            S.cam.yaw -= dx * 0.005;
+            S.cam.pitch -= dy * 0.005;
+            S.cam.pitch = Math.max(-1.5533, Math.min(1.5533, S.cam.pitch));
+          }
+        }
+        updateHover();
+        return;
+      }
+
+      if (e.touches.length >= 2) {
+        const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        const dx = mx - midX, dy = my - midY;
+        const dd = d - pinch;
+        midX = mx; midY = my; pinch = d;
+        const k = panK();
+
+        if (S.mode === '2d') {
+          S.cam.eye[0] -= dx * k;
+          S.cam.eye[2] -= dy * k;
+          if (Math.abs(dd) > 1) {
+            S.cam.eye[1] = Math.max(3, Math.min(400, S.cam.eye[1] * (1 - dd * 0.004)));
+          }
+        } else {
+          const basis = camBasis();
+          const flat = norm([basis.dir[0], 0, basis.dir[2]]);
+          S.cam.eye[0] += (-basis.right[0] * dx - flat[0] * dy) * k;
+          S.cam.eye[2] += (-basis.right[2] * dx - flat[2] * dy) * k;
+          if (Math.abs(dd) > 2) {
+            const step = dd * k * 2;
+            S.cam.eye[0] += flat[0] * step;
+            S.cam.eye[2] += flat[2] * step;
+          }
+        }
+        updateHover();
+      }
+    }, { passive: false });
+
+    const end = (e) => {
+      cancelLong();
+      const tapLike = (gesture === 'one' && !consumed && moved < 12 && (Date.now() - t0) < 450);
+      gesture = null;
+      if (tapLike) doTouchAction('tap');
+      if (!e.touches || e.touches.length === 0) S.mouse.inside = false;
+      updateHud();
+    };
+    canvas.addEventListener('touchend', end, { passive: false });
+    canvas.addEventListener('touchcancel', () => { cancelLong(); gesture = null; }, { passive: false });
+  }
+
+  /* ---------------- 输入 ---------------- */
+  function bindInput() {
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    canvas.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      canvas.focus();
+      // 先同步鼠标位置，保证"右键单击但不移动"也能正确拾取
+      S.mouse.x = e.clientX;
+      S.mouse.y = e.clientY;
+      S.mouse.inside = true;
+      updateHover();
+
+      if (e.button === 2) {
+        S.dragging = { button: 2, x: e.clientX, y: e.clientY, moved: 0 };
+        return;
+      }
+      if (e.button === 1) { pickBlock(S.hover); return; }
+      if (e.button === 0) {
+        if (S.stamp) { commitStamp(); return; }
+        if (S.mode === 'select') { setCorner('b'); return; }
+        if (S.mode === '2d') { breakAt2D(); S.dragging = { button: 0, x: e.clientX, y: e.clientY, moved: 0 }; return; }
+        breakAt(S.hover);
+        S.dragging = { button: 0, x: e.clientX, y: e.clientY, moved: 0, breaking: true };
+      }
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      const r = canvas.getBoundingClientRect();
+      S.mouse.x = e.clientX;
+      S.mouse.y = e.clientY;
+      S.mouse.inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+
+      const d = S.dragging;
+      if (d) {
+        const dx = e.clientX - d.x;
+        const dy = e.clientY - d.y;
+        d.moved += Math.abs(dx) + Math.abs(dy);
+        d.x = e.clientX; d.y = e.clientY;
+        if (d.button === 2) {
+          if (S.mode === '2d') {
+            // 2D 里右键拖动 = 平移地图
+            const k = S.cam.eye[1] * 0.0016;
+            S.cam.eye[0] -= dx * k;
+            S.cam.eye[2] -= dy * k;
+          } else {
+            S.cam.yaw -= dx * 0.0045;
+            S.cam.pitch -= dy * 0.0045;
+            S.cam.pitch = Math.max(-1.5533, Math.min(1.5533, S.cam.pitch));
+          }
+        }
+        if (d.button === 0 && d.moved > 8) {
+          updateHover();
+          if (S.mode === '2d') breakAt2D();
+          else if (S.mode !== 'select') breakAt(S.hover);
+        }
+      }
+      updateHover();
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      const d = S.dragging;
+      S.dragging = null;
+      if (!d) return;
+      if (d.button === 2 && d.moved < 5) {
+        updateHover();
+        if (S.mode === 'select') setCorner('a');
+        else if (S.mode === '2d') placeAt2D();
+        else placeAt(S.hover);
+      }
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (S.mode === '2d') {
+        if (e.ctrlKey || e.metaKey) {
+          S.cam.eye[1] = Math.max(2, S.cam.eye[1] * (e.deltaY > 0 ? 1.12 : 0.89));
+          updateHover();
+          return;
+        }
+        // 向上滚 = 往上一层
+        moveLayer(e.deltaY > 0 ? -1 : 1);
+        return;
+      }
+      S.cam.speed = Math.max(2, Math.min(80, S.cam.speed * (e.deltaY > 0 ? 0.9 : 1.11)));
+      toast('飞行速度 ' + S.cam.speed.toFixed(1) + ' 格/秒');
+    }, { passive: false });
+
+    window.addEventListener('keydown', (e) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod) {
+        const k = e.key.toLowerCase();
+        if (k === 'z') { e.preventDefault(); undo(); return; }
+        if (k === 'y') { e.preventDefault(); redo(); return; }
+        if (k === 'c') { e.preventDefault(); copySelection(); return; }
+        if (k === 'v') { e.preventDefault(); if (S.clipboard) startStamp(S.clipboard); return; }
+        if (k === 's') { e.preventDefault(); doExport('json'); return; }
+        if (k === 'a') { e.preventDefault(); return; }
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (S.stamp) cancelStamp();
+        else { S.sel = { a: null, b: null }; markDirtyUI(); updateOverlay(true); }
+        return;
+      }
+      switch (e.key) {
+        case '1': setCorner('a'); return;
+        case '2': setCorner('b'); return;
+        case 'r': case 'R': rotateStamp(); return;
+        case 'm': case 'M': mirrorStamp(); return;
+        case 'f': case 'F': fillSelection(false); return;
+        case 'Delete': clearSelection(); return;
+        case '[': adjustBrushSize(-2); return;
+        case ']': adjustBrushSize(2); return;
+        case 'PageUp': if (S.mode === '2d') { moveLayer(1); return; } break;
+        case 'PageDown': if (S.mode === '2d') { moveLayer(-1); return; } break;
+      }
+      // 小键盘 1 / 2 也用来设选区角（NumLock 关闭时 e.key 会变成 End/Down，所以看 e.code）
+      if (e.code === 'Numpad1') { setCorner('a'); return; }
+      if (e.code === 'Numpad2') { setCorner('b'); return; }
+      S.keys.add(e.key);
+    });
+
+    window.addEventListener('keyup', (e) => { S.keys.delete(e.key); });
+    window.addEventListener('blur', () => S.keys.clear());
+
+    const search = $('#search');
+    search.addEventListener('input', () => { searchText = search.value; renderPalette(); });
+  }
+
+  /* ---------------- 主循环 ---------------- */
+  let lastTime = 0;
+
+  function processDirty(limit, budgetMs) {
+    const dirty = S.world.dirty;
+    if (!dirty.size) return;
+    let n = 0;
+    const t0 = performance.now();
+    for (const ck of dirty) {
+      dirty.delete(ck);
+      renderer.uploadChunk(ck, Mesh.buildChunk(S.world, ck));
+      if (++n >= limit) break;
+      if (performance.now() - t0 > budgetMs) break;
+    }
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000 || 0);
+    lastTime = now;
+
+    if (S.mouse.inside || S.keys.size) updateCamera(dt);
+    processDirty(16, 12);
+
+    if (S.stamp) updateStampBase();
+    else updateBrushGhost();
+
+    const dir = camDir();
+    const lr = S.mode === '2d' ? layerRange() : null;
+    renderer.render({
+      eye: S.cam.eye,
+      dir,
+      up: cameraUp(),
+      fov: S.cam.fov,
+      ghostOffset: S.stamp ? S.stampBase : [0, 0, 0],
+      layerOn: !!lr,
+      layerRange: lr ? [lr.y0, lr.y1] : null
+    });
+
+    updateOverlay(false);
+    autosaveTick();
+    requestAnimationFrame(frame);
+  }
+
+  /* ---------------- 自动保存 ---------------- */
+  let autosaveAccum = 0;
+  function autosaveTick() {
+    autosaveAccum += 1;
+    if (autosaveAccum < 600) return;   // 约每 10 秒（60fps 下）
+    autosaveAccum = 0;
+    writeAutosave();
+  }
+
+  function writeAutosave() {
+    if (S.world.signature === S.savedSignature) return false;
+    if (S.world.blockCount() > 250000) return false;
+    try {
+      const region = currentRegion(false);
+      if (!region) return false;
+      const json = Schem.projectToJson(region, S.projectName);
+      if (json.length > 6 * 1024 * 1024) return false;
+      localStorage.setItem(AUTOSAVE_KEY, json);
+      S.savedSignature = S.world.signature;
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /* ---------------- 启动 ---------------- */
+  function init() {
+    canvas = $('#view');
+    try {
+      renderer = new GL.Renderer(canvas);
+    } catch (e) {
+      document.body.innerHTML = '<div style="padding:40px;font-size:15px;line-height:2;color:#e0e0e0;background:#12161c;height:100vh">' +
+        '<h2>无法启动 3D 视图</h2><p>' + e.message + '</p>' +
+        '<p>请使用新版 Chrome 或 Edge 浏览器打开本文件，并确认已启用硬件加速。</p></div>';
+      return;
+    }
+
+    S.active = Blocks.get('stone');
+    S.props = Blocks.defaultProps(S.active);
+
+    loadTemplates();
+    loadCustomBrushes();
+    renderCategories();
+    renderPalette();
+    renderVariants();
+    renderTemplates();
+    updateBrushLabel();
+    markDirtyUI();
+    bindInput();
+
+    renderer.resize();
+    updateOverlay(true);
+
+    // 自动保存恢复提示
+    try {
+      const saved = localStorage.getItem(AUTOSAVE_KEY);
+      if (saved) {
+        $('#restoreBar').hidden = false;
+        $('#btnRestore').addEventListener('click', () => {
+          try {
+            const region = Schem.fromJson(JSON.parse(localStorage.getItem(AUTOSAVE_KEY)));
+            S.world.apply(region, 0, 0, 0);
+            S.projectName = (JSON.parse(localStorage.getItem(AUTOSAVE_KEY)).name) || '未命名建筑';
+            $('#restoreBar').hidden = true;
+            markDirtyUI();
+            toast('已恢复上次编辑的内容');
+          } catch (e) { toast('恢复失败：' + e.message); }
+        });
+        $('#btnDropRestore').addEventListener('click', () => {
+          $('#restoreBar').hidden = true;
+          localStorage.removeItem(AUTOSAVE_KEY);
+        });
+      }
+    } catch (e) { /* ignore */ }
+
+    // 按钮绑定
+    function newProject() {
+      if (S.world.blockCount() > 0 && !confirm('新建会清空当前内容，确定吗？')) return;
+      resetWorld();
+      closeDrawers();
+      toast('已新建空工程');
+    }
+    function pickOpenFile() {
+      const input = $('#fileInput');
+      input.accept = '.json';
+      input.onchange = () => {
+        if (input.files[0]) openProject(input.files[0]);
+        input.value = '';
+      };
+      input.click();
+    }
+    function pickImportFile() {
+      const input = $('#fileInput');
+      input.accept = '.litematic,.schem,.nbt,.json';
+      input.onchange = () => {
+        if (input.files[0]) importFile(input.files[0]);
+        input.value = '';
+      };
+      input.click();
+    }
+    ['#btnNew', '#btnNewM'].forEach(sel => {
+      const el = $(sel);
+      if (el) el.addEventListener('click', newProject);
+    });
+    ['#btnOpen', '#btnOpenM'].forEach(sel => {
+      const el = $(sel);
+      if (el) el.addEventListener('click', pickOpenFile);
+    });
+    ['#btnSave', '#btnSaveM'].forEach(sel => {
+      const el = $(sel);
+      if (el) el.addEventListener('click', () => doExport('json'));
+    });
+    ['#btnImport', '#btnImportM'].forEach(sel => {
+      const el = $(sel);
+      if (el) el.addEventListener('click', pickImportFile);
+    });
+    $('#btnUndo').addEventListener('click', undo);
+    $('#btnRedo').addEventListener('click', redo);
+
+    /* 笔刷 */
+    $('#btnBrush').addEventListener('click', () => {
+      renderBrushDialog();
+      $('#brushDlg').showModal();
+    });
+    $('#btnCloseBrush').addEventListener('click', () => $('#brushDlg').close());
+    $$('#brushShapes button').forEach(b => {
+      b.addEventListener('click', () => setBrushShape(b.getAttribute('data-shape')));
+    });
+    $('#brushSize').addEventListener('input', (e) => {
+      S.brush.size = parseInt(e.target.value, 10);
+      resetBrushGhost();
+      updateBrushLabel();
+      renderBrushDialog();
+    });
+    $('#brushDensity').addEventListener('input', (e) => {
+      S.brush.density = parseInt(e.target.value, 10) / 100;
+      $('#brushDensityVal').textContent = e.target.value + '%';
+      resetBrushGhost();
+      updateBrushLabel();
+    });
+    $('#brushHollow').addEventListener('change', (e) => {
+      S.brush.hollow = e.target.checked;
+      resetBrushGhost();
+      updateBrushLabel();
+    });
+    $('#btnBrushFromSel').addEventListener('click', brushFromSelection);
+
+    /* 模式与 2D 图层 */
+    $('#btnModeBuild').addEventListener('click', () => setMode('build'));
+    $('#btnModeSelect').addEventListener('click', () => {
+      setMode('select');
+      toast('选区模式：右键 = 1 点（A），左键 = 2 点（B），也可以按 1 / 2 或小键盘 1 / 2');
+    });
+    $('#btnMode2D').addEventListener('click', () => setMode('2d'));
+    $('#btnLayerFromBottom').addEventListener('click', () => setLayerAnchor('bottom'));
+    $('#btnLayerFromTop').addEventListener('click', () => setLayerAnchor('top'));
+    $('#btnLayerUp').addEventListener('click', () => moveLayer(1));
+    $('#btnLayerDown').addEventListener('click', () => moveLayer(-1));
+    $('#btnLayerCountInc').addEventListener('click', () => setLayerCount(S.layer.count + 1));
+    $('#btnLayerCountDec').addEventListener('click', () => setLayerCount(S.layer.count - 1));
+    $('#layerCountNum').addEventListener('input', (e) => setLayerCount(parseInt(e.target.value, 10) || 1));
+    updateModeUI();
+
+    /* 建筑框架 */
+    $('#btnFrame').addEventListener('click', openFrameDialog);
+    $('#btnCloseFrame').addEventListener('click', () => $('#frameDlg').close());
+    $$('#frameDlg .tabs button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tab = btn.getAttribute('data-tab');
+        $$('#frameDlg .tabs button').forEach(b => b.classList.toggle('on', b === btn));
+        $('#tabPresets').hidden = tab !== 'presets';
+        $('#tabShare').hidden = tab !== 'share';
+      });
+    });
+    $('#btnShareGen').addEventListener('click', generateShareCode);
+    $('#btnShareImport').addEventListener('click', importShareCode);
+    $('#btnShareSaveTpl').addEventListener('click', () => {
+      $('#frameDlg').close();
+      saveSelectionAsTemplate();
+    });
+    $('#btnShareCopy').addEventListener('click', async () => {
+      const text = ($('#shareText').value || '').trim();
+      if (!text) { toast('还没有分享码'); return; }
+      try {
+        await navigator.clipboard.writeText(text);
+        toast('分享码已复制到剪贴板');
+      } catch (e) {
+        const el = $('#shareText');
+        el.focus();
+        el.select();
+        toast('请按 Ctrl+C 复制');
+      }
+    });
+    $('#btnSaveTpl').addEventListener('click', saveSelectionAsTemplate);
+    $('#btnTplExport').addEventListener('click', exportTemplates);
+    $('#btnTplImport').addEventListener('click', () => {
+      const input = $('#tplFileInput');
+      input.accept = '.json';
+      input.onchange = () => {
+        if (input.files[0]) importTemplatesFile(input.files[0]);
+        input.value = '';
+      };
+      input.click();
+    });
+    $('#btnSelA').addEventListener('click', () => setCorner('a'));
+    $('#btnSelB').addEventListener('click', () => setCorner('b'));
+    $('#btnCopySel').addEventListener('click', copySelection);
+    $('#btnFillSel').addEventListener('click', () => fillSelection(false));
+    $('#btnDelSel').addEventListener('click', clearSelection);
+    $('#btnExportLitematic').addEventListener('click', () => doExport('litematic'));
+    $$('[data-export]').forEach(b => {
+      b.addEventListener('click', () => doExport(b.getAttribute('data-export')));
+    });
+    $('#btnHelp').addEventListener('click', () => $('#helpDlg').showModal());
+    $('#btnCloseHelp').addEventListener('click', () => $('#helpDlg').close());
+    $('#onlySel').addEventListener('change', updateSelInfo);
+
+    window.addEventListener('resize', () => { renderer.resize(); });
+
+    // 对外调试 / 自动化接口
+    window.MCB = {
+      state: S,
+      get world() { return S.world; },
+      get renderer() { return renderer; },
+      toast,
+      setActive(id) {
+        const d = Blocks.get(id);
+        if (!d) return false;
+        S.active = d;
+        S.props = Blocks.defaultProps(d);
+        renderPalette(); renderVariants(); updateHud();
+        return true;
+      },
+      setBlock(x, y, z, s) { startOp(); setBlock(x, y, z, s); endOp('调试'); },
+      fill(x0, y0, z0, x1, y1, z1, s) {
+        startOp();
+        for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) setBlock(x, y, z, s);
+        endOp('调试填充');
+      },
+      camera(eye, yaw, pitch) {
+        if (eye) S.cam.eye = eye.slice();
+        if (yaw != null) S.cam.yaw = yaw;
+        if (pitch != null) S.cam.pitch = pitch;
+      },
+      /** 手动驱动一次渲染管线（无头环境里 rAF 不稳定时用） */
+      pump(times) {
+        const n = times || 1;
+        for (let i = 0; i < n; i++) {
+          processDirty(4096, 5000);
+          renderer.render({ eye: S.cam.eye, dir: camDir(), fov: S.cam.fov, ghostOffset: S.stamp ? S.stampBase : null });
+        }
+      },
+      select(a, b) { S.sel.a = a; S.sel.b = b; markDirtyUI(); updateOverlay(true); },
+      copySelection, startStamp, commitStamp, rotateStamp, mirrorStamp,
+      selBounds,
+      saveSelectionAsTemplate,
+      doExport,
+      importFile,
+      openProject,
+      resetWorld,
+      writeAutosave,
+      templatesToJSON,
+      mergeTemplates,
+      getTemplates() { return S.tpls; },
+      /* 新功能调试接口 */
+      setBrush(b) { Object.assign(S.brush, b); resetBrushGhost(); updateBrushLabel(); renderBrushDialog(); },
+      getBrush() { return S.brush; },
+      brushCells(x, y, z) { return MCBrush.cellsFor(currentBrush(), x, y, z); },
+      brushFromSelection,
+      getCustomBrushes() { return S.customBrushes; },
+      openFrameDialog,
+      generateShareCode,
+      importShareCode,
+      presets() { return Presets.list(); },
+      /* 选区 / 2D 分层 */
+      setCorner,
+      setMode,
+      getMode() { return S.mode; },
+      getLayer() { return S.layer; },
+      layerRange,
+      moveLayer,
+      setLayerCount,
+      setLayerAnchor,
+      placeAt2D,
+      breakAt2D,
+      pick2D,
+      currentRegion,
+      /* 手机端 */
+      toggleDrawer, closeDrawers, isMobileLayout
+    };
+
+    /* 手机端抽屉 */
+    const bl = $('#btnPanelLeft'), br = $('#btnPanelRight'), bd = $('#backdrop');
+    if (bl) bl.addEventListener('click', () => toggleDrawer('left'));
+    if (br) br.addEventListener('click', () => toggleDrawer('right'));
+    if (bd) bd.addEventListener('click', closeDrawers);
+    Array.prototype.forEach.call(document.querySelectorAll('.drawerClose'), (btn) => {
+      btn.addEventListener('click', closeDrawers);
+    });
+    bindTouch();
+
+    requestAnimationFrame(frame);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

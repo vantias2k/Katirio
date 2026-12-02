@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方块工坊 · Minecraft 建筑编辑器</title>
+<style>
+  :root {
+    --bg: #0e1218;
+    --panel: #151b24;
+    --panel2: #1a222d;
+    --line: #253041;
+    --text: #d8e1ec;
+    --dim: #8593a5;
+    --accent: #58a6ff;
+    --accent2: #f0b45a;
+    --ok: #5ac47a;
+    --danger: #e06464;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text); overflow: hidden;
+    font: 13px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none;
+  }
+  #app { display: flex; flex-direction: column; height: 100%; }
+
+  /* ---------- 顶栏 ---------- */
+  #topbar {
+    display: flex; align-items: center; gap: 14px; padding: 0 12px;
+    height: 48px; flex: 0 0 48px; background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: baseline; gap: 8px; }
+  .brand b { font-size: 15px; letter-spacing: .5px; color: #fff; }
+  .brand b::before { content: "◼"; color: var(--accent2); margin-right: 6px; }
+  .brand span { color: var(--dim); font-size: 11px; }
+  .group { display: flex; align-items: center; gap: 6px; }
+  .group.grow { flex: 1; }
+
+  button {
+    font: inherit; color: var(--text); background: var(--panel2);
+    border: 1px solid var(--line); border-radius: 7px;
+    padding: 6px 11px; cursor: pointer; transition: .12s;
+    white-space: nowrap;
+  }
+  button:hover { background: #223041; border-color: #33445b; }
+  button:active { transform: translateY(1px); }
+  button.primary { background: #1d4a7c; border-color: #2b6aa8; color: #cfe6ff; }
+  button.primary:hover { background: #255c96; }
+  button.ghost { background: transparent; }
+  button:disabled { opacity: .45; cursor: default; transform: none; }
+
+  .range { display: flex; align-items: center; gap: 7px; color: var(--dim); font-size: 12px; }
+  .range input { width: 90px; accent-color: var(--accent); }
+  .range b { color: var(--accent2); width: 12px; text-align: center; }
+
+  /* ---------- 主体 ---------- */
+  #main { flex: 1; display: flex; min-height: 0; }
+  aside { background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  #left { width: 268px; border-right: 1px solid var(--line); }
+  #right { width: 288px; border-left: 1px solid var(--line); overflow-y: auto; }
+  #viewport { flex: 1; position: relative; min-width: 0; background: #0b0f14; }
+  #view { display: block; width: 100%; height: 100%; cursor: crosshair; }
+
+  #search {
+    width: 100%; padding: 7px 10px; border-radius: 8px; outline: none;
+    background: #0f151d; border: 1px solid var(--line); color: var(--text);
+    font: inherit;
+  }
+  #search:focus { border-color: var(--accent); }
+  #paletteHead { padding: 10px; border-bottom: 1px solid var(--line); }
+  #cats { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  #cats button {
+    padding: 2px 8px; font-size: 11px; border-radius: 20px; background: transparent;
+    color: var(--dim); border-color: transparent;
+  }
+  #cats button.on { background: #1d3550; color: #bfe0ff; border-color: #2b5a8a; }
+
+  #palette {
+    flex: 1; overflow-y: auto; padding: 8px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-content: start;
+  }
+  .blk {
+    display: flex; align-items: center; gap: 7px; padding: 5px 7px;
+    border-radius: 7px; background: #121821; border: 1px solid transparent;
+    font-size: 12px; cursor: pointer; overflow: hidden; line-height: 22px;
+  }
+  .blk:hover { background: #1a2331; border-color: #2b3a4f; }
+  .blk.on { border-color: var(--accent); background: #16283d; }
+  .blk i {
+    width: 16px; height: 16px; border-radius: 4px; flex: 0 0 16px;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.14);
+  }
+  .blk span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  #variants { border-top: 1px solid var(--line); padding: 9px 10px; max-height: 178px; overflow-y: auto; }
+  #variants .vrow { display: flex; align-items: center; gap: 5px; margin-bottom: 5px; }
+  #variants .vlabel { color: var(--dim); font-size: 12px; width: 42px; flex: 0 0 42px; }
+  #variants button { padding: 2px 8px; font-size: 12px; border-radius: 6px; }
+  #variants button.on { background: #1d3550; border-color: var(--accent); color: #cfe6ff; }
+  #variants .empty { color: var(--dim); font-size: 12px; }
+  #variants .auto { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; margin-top: 4px; }
+
+  /* 右侧面板 */
+  #right section { border-bottom: 1px solid var(--line); padding: 10px; }
+  #right h3 {
+    display: flex; align-items: center; justify-content: space-between;
+    margin: 0 0 8px; font-size: 12px; font-weight: 600; color: #b8c6d8;
+    letter-spacing: .5px;
+  }
+  #right h3 button { padding: 3px 8px; font-size: 11px; }
+  .btnrow { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .btnrow.col { flex-direction: column; }
+  .btnrow button { flex: 1; font-size: 12px; padding: 5px 8px; }
+  .chk { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; margin-top: 6px; cursor: pointer; }
+  .chk input { accent-color: var(--accent); }
+  .hint { color: var(--dim); font-size: 12px; line-height: 1.6; }
+
+  #tplList { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .tpl {
+    position: relative; background: #121821; border: 1px solid var(--line);
+    border-radius: 8px; padding: 5px; cursor: pointer; transition: .12s;
+  }
+  .tpl:hover { border-color: #3a5372; background: #17202c; }
+  .tpl canvas {
+    width: 100%; height: 64px; display: block; border-radius: 5px;
+    background: radial-gradient(circle at 50% 30%, #1b2634, #0e141c 70%);
+  }
+  .tpl .tname {
+    font-size: 12px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; color: #c2d0e2;
+  }
+  .tpl .tdel {
+    position: absolute; right: 2px; top: 2px; width: 16px; height: 16px;
+    border-radius: 4px; background: rgba(0,0,0,.55); color: #ff9d9d;
+    font-size: 11px; line-height: 14px; text-align: center; opacity: 0;
+    border: none; padding: 0;
+  }
+  .tpl:hover .tdel { opacity: 1; }
+  .tplEmpty { color: var(--dim); font-size: 12px; grid-column: 1 / -1; }
+
+  #selInfo { font-size: 12px; color: var(--dim); line-height: 1.75; }
+  #selInfo b { color: var(--accent2); font-weight: 500; }
+
+  /* HUD */
+  #hud {
+    position: absolute; left: 12px; top: 12px; pointer-events: none;
+    font-size: 12px; color: #9fb0c4; text-shadow: 0 1px 3px #000;
+    background: rgba(10, 14, 20, .55); padding: 7px 10px; border-radius: 8px;
+    border: 1px solid rgba(255,255,255,.06); line-height: 1.7;
+  }
+  #hud b { color: var(--accent2); font-weight: 500; }
+  #crosshair {
+    position: absolute; left: 50%; top: 50%; width: 14px; height: 14px;
+    margin: -7px 0 0 -7px; pointer-events: none; opacity: .55;
+  }
+  #crosshair::before, #crosshair::after {
+    content: ""; position: absolute; background: #fff;
+  }
+  #crosshair::before { left: 6px; top: 0; width: 2px; height: 14px; }
+  #crosshair::after { top: 6px; left: 0; height: 2px; width: 14px; }
+
+  #toast {
+    position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%);
+    background: rgba(16, 24, 34, .94); border: 1px solid #2c3d53;
+    color: #d6e4f5; padding: 8px 16px; border-radius: 9px; font-size: 12px;
+    opacity: 0; transition: .25s; pointer-events: none; max-width: 70%;
+    text-align: center;
+  }
+  #toast.show { opacity: 1; }
+
+  #restoreBar {
+    position: absolute; left: 50%; top: 14px; transform: translateX(-50%);
+    display: flex; gap: 8px; align-items: center; z-index: 5;
+    background: rgba(24, 34, 48, .96); border: 1px solid #35506f;
+    padding: 7px 10px; border-radius: 9px; font-size: 12px;
+  }
+  #restoreBar[hidden] { display: none; }
+
+  /* 状态栏 */
+  #status {
+    flex: 0 0 27px; display: flex; align-items: center; gap: 18px;
+    padding: 0 12px; background: var(--panel); border-top: 1px solid var(--line);
+    color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden;
+  }
+  #status b { color: #c8d6e6; font-weight: 500; }
+  #stHint { margin-left: auto; color: #6c7a8c; }
+
+  dialog {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 12px; padding: 0; width: min(720px, 92vw); max-height: 82vh;
+  }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog .dlgHead {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 14px 18px; border-bottom: 1px solid var(--line); font-weight: 600;
+  }
+  dialog .dlgBody { padding: 14px 18px 20px; overflow-y: auto; max-height: 66vh; }
+  dialog kbd {
+    background: #0f151d; border: 1px solid #2b3a4f; border-bottom-width: 2px;
+    border-radius: 5px; padding: 1px 6px; font-family: Consolas, monospace;
+    font-size: 11px; color: #a9c9ee;
+  }
+  dialog table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  dialog td { padding: 4px 6px; border-bottom: 1px solid #1d2634; vertical-align: top; }
+  dialog td:first-child { width: 190px; color: #a9c9ee; white-space: nowrap; }
+  dialog h4 { margin: 16px 0 6px; font-size: 13px; color: var(--accent2); }
+  dialog.wide { width: min(1040px, 95vw); }
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+  .field[hidden] { display: none; }
+  .field > label { color: var(--dim); font-size: 12px; }
+  .field > label b { color: var(--accent2); font-weight: 500; }
+  .segs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .segs button.on { background: #24507c; border-color: var(--accent); color: #eaf3ff; }
+  .field input[type=range] { width: 100%; accent-color: var(--accent); }
+  .field input[type=text] {
+    padding: 6px 9px; border-radius: 7px; background: #0f151d; flex: 1 1 auto; min-width: 0;
+    border: 1px solid var(--line); color: var(--text); font: inherit; outline: none;
+  }
+  .field input[type=text]:focus { border-color: var(--accent); }
+  #customField .btnrow { align-items: stretch; }
+  #btnBrushFromSel { flex: 0 0 auto; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .field input[type=number] {
+    flex: 1 1 auto; min-width: 0; padding: 5px 8px; border-radius: 7px;
+    background: #0f151d; border: 1px solid var(--line); color: var(--text);
+    font: inherit; text-align: center; outline: none;
+  }
+  .field input[type=number]:focus { border-color: var(--accent); }
+  .seg { padding: 6px 11px; }
+  .seg.on { background: #24507c; border-color: var(--accent); color: #eaf3ff; }
+  .seg:disabled { opacity: .4; }
+  #layerAnchorRow button.on { background: #24507c; border-color: var(--accent); color: #eaf3ff; }
+  #layerInfo b { color: var(--accent2); font-weight: 500; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; margin-top: 10px; }
+  .card {
+    background: #121821; border: 1px solid var(--line); border-radius: 9px;
+    padding: 6px; cursor: pointer; transition: .12s;
+  }
+  .card:hover { border-color: #3a5372; background: #17202c; transform: translateY(-1px); }
+  .card canvas {
+    width: 100%; height: 78px; display: block; border-radius: 6px;
+    background: radial-gradient(circle at 50% 30%, #1b2634, #0e141c 70%);
+  }
+  .card .cname { font-size: 12px; margin-top: 5px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card .ccat { font-size: 11px; color: var(--dim); text-align: center; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
+    border-radius: 20px; background: #1a2331; border: 1px solid #2b3a4f; font-size: 12px; cursor: pointer;
+  }
+  .chip.on { border-color: var(--accent); color: #cfe6ff; }
+  .chip .x { color: #e06464; }
+  #shareText {
+    width: 100%; margin: 8px 0; padding: 9px; border-radius: 8px;
+    background: #0f151d; border: 1px solid var(--line); color: var(--text);
+    font: 12px/1.5 Consolas, monospace; resize: vertical; word-break: break-all;
+  }
+  .tabs { display: flex; gap: 6px; margin-left: auto; margin-right: 8px; }
+  .tabs button.on { background: #1d3550; border-color: var(--accent); color: #cfe6ff; }
+
+  ::-webkit-scrollbar { width: 9px; height: 9px; }  ::-webkit-scrollbar-thumb { background: #2a3849; border-radius: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  /* ================= 手机 / 小屏 ================= */
+  .only-mobile { display: none; }
+  section.only-mobile { display: none; }
+  .drawerBar {
+    display: none; align-items: center; justify-content: space-between;
+    padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 12px;
+  }
+  .drawerClose { padding: 4px 10px; font-size: 12px; }
+  #backdrop {
+    display: none; position: fixed; inset: 0; z-index: 35;
+    background: rgba(0, 0, 0, .5);
+  }
+  #backdrop.show { display: block; }
+  #view { touch-action: none; }
+
+  @media (max-width: 860px), (pointer: coarse) and (max-width: 1100px) {
+    #topbar { height: auto; flex: 0 0 auto; flex-wrap: wrap; padding: 6px 8px; gap: 6px; row-gap: 6px; align-items: flex-start; }
+    #topbar .group { flex-wrap: wrap; max-width: 100%; flex: 0 0 auto; }
+    #topbar .group.grow { display: none; }
+    .brand b { font-size: 14px; }
+    .brand span { display: none; }
+    .only-mobile { display: flex; }
+    section.only-mobile { display: block; }
+    .drawerBar.only-mobile { display: flex; }
+    #fileGroup { display: none; }
+    .group { gap: 5px; }
+    #topbar button { padding: 7px 10px; font-size: 12px; }
+    .group.grow { display: none; }
+
+    #main { position: relative; }
+    aside#left, aside#right {
+      position: fixed; top: 0; bottom: 0; z-index: 40;
+      width: min(88vw, 330px);
+      box-shadow: 0 0 40px rgba(0, 0, 0, .65);
+      transition: transform .2s ease;
+      padding-top: 8px;
+    }
+    aside#left { left: 0; transform: translateX(-102%); border-right: 1px solid var(--line); }
+    aside#right { right: 0; transform: translateX(102%); border-left: 1px solid var(--line); }
+    aside#left.open, aside#right.open { transform: translateX(0); }
+    #viewport { position: absolute; inset: 0; }
+
+    #hud { font-size: 11px; padding: 6px 9px; left: 8px; top: 8px; max-width: 62vw; }
+    #status { flex: 0 0 24px; gap: 10px; font-size: 11px; padding: 0 8px; }
+    #stHint { display: none; }
+    #crosshair { opacity: .35; }
+
+    dialog { width: 96vw; max-height: 90vh; }
+    dialog .dlgBody { max-height: 72vh; padding: 12px; }
+    dialog td:first-child { width: 42%; white-space: normal; }
+    .cards { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+    .card canvas { height: 62px; }
+    #tplList { grid-template-columns: 1fr 1fr; }
+  }
+
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand"><b>方块工坊</b><span>Minecraft 1.21 建筑编辑器</span></div>
+    <div class="group only-mobile">
+      <button id="btnPanelLeft">☰ 方块</button>
+      <button id="btnPanelRight">☰ 面板</button>
+    </div>
+    <div class="group" id="fileGroup">
+      <button id="btnNew">新建</button>
+      <button id="btnOpen">打开工程</button>
+      <button id="btnSave">保存工程</button>
+      <button id="btnImport" title="导入 .litematic / .schem / .nbt / .json">导入建筑</button>
+    </div>
+    <div class="group">
+      <button id="btnUndo" title="Ctrl+Z">撤销</button>
+      <button id="btnRedo" title="Ctrl+Y">重做</button>
+    </div>
+    <div class="group">
+      <button id="btnModeBuild" class="seg on" title="普通三维建造">建造</button>
+      <button id="btnModeSelect" class="seg" title="左右键选两个角">选区</button>
+      <button id="btnMode2D" class="seg" title="逐层平面编辑" disabled>2D 编辑</button>
+    </div>
+    <div class="group">
+      <button id="btnBrush" title="笔刷形状 / 大小 / 密度">笔刷 <b id="brushLabel">方块 3</b></button>
+      <button id="btnFrame" title="内置建筑框架与分享码">建筑框架</button>
+    </div>
+    <div class="group grow"></div>
+    <div class="group">
+      <button id="btnExportLitematic" class="primary">导出投影文件 .litematic</button>
+      <button id="btnHelp" class="ghost">帮助</button>
+    </div>
+  </header>
+
+  <div id="main">
+    <aside id="left">
+      <div class="drawerBar only-mobile">
+        <span>方块库</span>
+        <button class="drawerClose" data-close>收起 ✕</button>
+      </div>
+      <div id="paletteHead">
+        <input id="search" placeholder="搜索方块名称…">
+        <div id="cats"></div>
+      </div>
+      <div id="palette"></div>
+      <div id="variants"></div>
+    </aside>
+
+    <div id="viewport">
+      <canvas id="view"></canvas>
+      <div id="hud">
+        <div>坐标 <b id="hudPos">—</b></div>
+        <div>目标 <b id="hudTarget">—</b></div>
+        <div>模式 <b id="hudMode">放置</b></div>
+      </div>
+      <div id="crosshair"></div>
+      <div id="restoreBar" hidden>
+        <span>发现上次自动保存的内容</span>
+        <button id="btnRestore">恢复</button>
+        <button id="btnDropRestore" class="ghost">忽略</button>
+      </div>
+      <div id="toast"></div>
+    </div>
+
+    <aside id="right">
+      <div class="drawerBar only-mobile">
+        <span>面板</span>
+        <button class="drawerClose" data-close>收起 ✕</button>
+      </div>
+      <section id="fileSection" class="only-mobile">
+        <h3>文件</h3>
+        <div class="btnrow">
+          <button id="btnNewM">新建</button>
+          <button id="btnOpenM">打开工程</button>
+        </div>
+        <div class="btnrow">
+          <button id="btnSaveM">保存工程</button>
+          <button id="btnImportM">导入建筑</button>
+        </div>
+      </section>
+
+      <section>
+        <h3>建筑模板 <button id="btnSaveTpl" title="把选区保存成模板">存选区为模板</button></h3>
+        <div id="tplList"></div>
+        <div class="hint" style="margin-top:8px">
+          点模板即可贴到建筑上，<kbd>R</kbd> 旋转、<kbd>M</kbd> 镜像、左键确认、<kbd>Esc</kbd> 取消。
+        </div>
+        <label class="chk"><input type="checkbox" id="keepExisting"> 粘贴时保留原有方块（只填空位）</label>
+        <div class="btnrow" style="margin-top:8px">
+          <button id="btnTplExport" title="把整个模板库存成文件，换电脑/清缓存前备份">导出模板库</button>
+          <button id="btnTplImport" title="从文件恢复模板库">导入模板库</button>
+        </div>
+      </section>
+
+      <section>
+        <h3>选区</h3>
+        <div id="selInfo">尚未选择区域</div>
+        <div class="btnrow">
+          <button id="btnSelA">设 A 点 (1)</button>
+          <button id="btnSelB">设 B 点 (2)</button>
+        </div>
+        <div class="btnrow">
+          <button id="btnCopySel" title="Ctrl+C">复制选区</button>
+          <button id="btnFillSel" title="F">填充</button>
+          <button id="btnDelSel" title="Delete">删除</button>
+        </div>
+      </section>
+
+      <section id="layerSection" hidden>
+        <h3>2D 图层</h3>
+        <div id="layerInfo" class="hint">—</div>
+        <div class="btnrow" id="layerAnchorRow">
+          <button id="btnLayerFromBottom" class="on" title="第 1 层是选区最底层">从底层数</button>
+          <button id="btnLayerFromTop" title="第 1 层是选区最顶层">从顶层数</button>
+        </div>
+        <div class="field" style="margin:8px 0 6px">
+          <label>编辑层数 <b id="layerCountVal">1</b> 层</label>
+          <div class="btnrow" style="align-items:center;flex-wrap:nowrap">
+            <button id="btnLayerCountDec" style="flex:0 0 34px">−</button>
+            <input type="number" id="layerCountNum" min="1" max="256" value="1">
+            <button id="btnLayerCountInc" style="flex:0 0 34px">+</button>
+          </div>
+        </div>
+        <div class="btnrow">
+          <button id="btnLayerUp">上一层 ↑</button>
+          <button id="btnLayerDown">下一层 ↓</button>
+        </div>
+        <div class="hint" style="margin-top:6px">滚轮翻层　Ctrl+滚轮缩放　左键拆、右键放</div>
+      </section>
+
+      <section>
+        <h3>导出</h3>
+        <div id="exportInfo" class="hint"></div>
+        <label class="chk"><input type="checkbox" id="onlySel"> 只导出选区</label>
+        <div class="btnrow col">
+          <button data-export="litematic">.litematic — 投影模组</button>
+          <button data-export="schem">.schem — WorldEdit</button>
+          <button data-export="nbt">.nbt — 结构方块</button>
+          <button data-export="json">.json — 工程备份</button>
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <footer id="status">
+    <span id="stPos">坐标 —</span>
+    <span id="stBlock">方块 —</span>
+    <span id="stStats">—</span>
+    <span id="stHint">左键挖 · 右键放 · 中键取 · 右键拖动看 · WASD 飞 · Space/Shift 升降</span>
+  </footer>
+</div>
+
+<div id="backdrop"></div>
+
+<input type="file" id="fileInput" hidden>
+<input type="file" id="tplFileInput" hidden>
+
+<dialog id="helpDlg">
+  <div class="dlgHead">
+    <span>操作说明</span>
+    <button id="btnCloseHelp" class="ghost">关闭</button>
+  </div>
+  <div class="dlgBody">
+    <h4>建造</h4>
+    <table>
+      <tr><td>左键</td><td>挖掉准星指向的方块（笔刷大小生效）</td></tr>
+      <tr><td>右键单击</td><td>在指向的面外侧放方块</td></tr>
+      <tr><td>右键拖动</td><td>转动视角</td></tr>
+      <tr><td>中键</td><td>吸取准星指向的方块到手上</td></tr>
+      <tr><td>W A S D</td><td>水平飞行，<kbd>Space</kbd> 上升，<kbd>Shift</kbd> 下降</td></tr>
+      <tr><td>滚轮</td><td>调整飞行速度</td></tr>
+    </table>
+    <h4>笔刷与建筑框架</h4>
+    <table>
+      <tr><td>顶栏「笔刷」</td><td>切换 方块 / 球形 / 圆柱 / 不规则 / 自定义 笔刷，调整大小、密度、空心</td></tr>
+      <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td>笔刷大小</td></tr>
+      <tr><td>自定义笔刷</td><td>用 <kbd>1</kbd> / <kbd>2</kbd> 框选一块区域，在笔刷面板点「从选区生成笔刷」</td></tr>
+      <tr><td>顶栏「建筑框架」</td><td>13 个内置构件（拱门、窗框、门框、塔楼、屋顶…），点一下用幽灵预览贴着放</td></tr>
+      <tr><td>分享码</td><td>「建筑框架」→「分享码」：把选区压成一段文字发给别人，对方粘进去就能导入</td></tr>
+    </table>
+    <h4>2D 分层编辑</h4>
+    <table>
+      <tr><td>顶栏「选区」</td><td>进入选区模式：<b>右键 = 1 点（A）</b>，<b>左键 = 2 点（B）</b>；也可以直接用 <kbd>1</kbd> / <kbd>2</kbd> 或小键盘 <kbd>1</kbd> / <kbd>2</kbd></td></tr>
+      <tr><td>顶栏「2D 编辑」</td><td>选好区域后点它，视角切成俯视，只看得到当前这一层</td></tr>
+      <tr><td>滚轮</td><td>在选区高度范围内上下翻层（<kbd>Ctrl</kbd>+滚轮是缩放）</td></tr>
+      <tr><td>侧栏「编辑层数」</td><td>一次编辑几层（1～选区高度），在这一叠层里一起填/一起拆</td></tr>
+      <tr><td>从底层数 / 从顶层数</td><td>点哪一边，就从那一端开始算第 1 层</td></tr>
+      <tr><td>2D 里左键 / 右键</td><td>拆 / 放（笔刷按平面投影生效，竖直方向按编辑层数拉伸）</td></tr>
+      <tr><td>W A S D / 右键拖动</td><td>平移视图，<kbd>Space</kbd>/<kbd>Shift</kbd> 升降视角</td></tr>
+    </table>
+    <h4>选区与模板</h4>
+    <table>
+      <tr><td><kbd>1</kbd> / <kbd>2</kbd></td><td>把 A / B 角设到准星位置</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>复制选区到剪贴板（进入粘贴模式）</td></tr>
+      <tr><td><kbd>R</kbd> / <kbd>M</kbd></td><td>粘贴或模板贴图时旋转 90° / 镜像</td></tr>
+      <tr><td>左键</td><td>确认粘贴位置</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>取消粘贴</td></tr>
+      <tr><td><kbd>F</kbd></td><td>用当前方块填充选区（只填空位）</td></tr>
+      <tr><td><kbd>Delete</kbd></td><td>清空选区内方块</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>保存工程（.json）</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>撤销 / 重做</td></tr>
+    </table>
+    <h4>导出到游戏</h4>
+    <table>
+      <tr><td>.litematic</td><td>投影模组（Litematica）直接加载，可一边看投影一边盖，也能用「粘贴」功能一次性贴到地图里</td></tr>
+      <tr><td>.schem</td><td>WorldEdit / FAWE：<kbd>//paste</kbd> 直接贴</td></tr>
+      <tr><td>.nbt</td><td>结构方块（最大 48×48×48），在游戏里用 <kbd>/place structure</kbd> 或结构方块加载</td></tr>
+    </table>
+  </div>
+</dialog>
+
+<script src="js/nbt.js"></script>
+<script src="js/blocks.js"></script>
+<script src="js/world.js"></script>
+<script src="js/mesh.js"></script>
+<script src="js/schem.js"></script>
+<script src="js/templates.js"></script>
+<script src="js/brush.js"></script>
+<script src="js/sharecode.js"></script>
+<script src="js/presets.js"></script>
+<script src="js/gl.js"></script>
+<script src="js/app.js"></script>
+<dialog id="brushDlg">
+  <div class="dlgHead">
+    <span>笔刷设置</span>
+    <button id="btnCloseBrush" class="ghost">关闭</button>
+  </div>
+  <div class="dlgBody">
+    <div class="field">
+      <label>形状</label>
+      <div class="segs" id="brushShapes">
+        <button data-shape="cube">方块</button>
+        <button data-shape="sphere">球形</button>
+        <button data-shape="cylinder">圆柱</button>
+        <button data-shape="irregular">不规则</button>
+        <button data-shape="custom">自定义</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>大小 <b id="brushSizeVal">3</b>（直径 / 格）</label>
+      <input type="range" id="brushSize" min="1" max="15" step="2" value="3">
+    </div>
+
+    <div class="field" id="densityField">
+      <label>不规则密度 <b id="brushDensityVal">50%</b></label>
+      <input type="range" id="brushDensity" min="10" max="100" step="5" value="50">
+    </div>
+
+    <label class="chk"><input type="checkbox" id="brushHollow"> 空心笔刷（只画外壳）</label>
+
+    <div class="field" id="customField">
+      <label>自定义笔刷</label>
+      <div class="hint">先用 <kbd>1</kbd> / <kbd>2</kbd> 框选一块区域，再点下面的按钮，把它变成笔刷形状。<br>只取形状，刷出来用什么方块由你手上选的方块决定（想整段复制请用模板）。</div>
+      <div class="btnrow">
+        <input type="text" id="brushName" placeholder="笔刷名字，例如：小树 / 石堆">
+        <button id="btnBrushFromSel">从选区生成笔刷</button>
+      </div>
+      <div id="brushList" class="chips"></div>
+    </div>
+
+    <div class="hint" id="brushTip"></div>
+  </div>
+</dialog>
+
+<dialog id="frameDlg" class="wide">
+  <div class="dlgHead">
+    <span>建筑框架</span>
+    <div class="tabs">
+      <button data-tab="presets" class="on">内置框架</button>
+      <button data-tab="share">分享码</button>
+    </div>
+    <button id="btnCloseFrame" class="ghost">关闭</button>
+  </div>
+  <div class="dlgBody">
+    <div id="tabPresets">
+      <div class="hint">点一个框架立刻进入放置状态：半透明幽灵跟着准星走，<kbd>R</kbd> 旋转、<kbd>M</kbd> 镜像、左键确认、<kbd>Esc</kbd> 取消。放到已有建筑上时，勾上右边的「粘贴时保留原有方块」就只补空缺。</div>
+      <div id="presetList" class="cards"></div>
+    </div>
+    <div id="tabShare" hidden>
+      <div class="hint">选中一块区域后点「生成分享码」，把这一长串文字发给别人；对方粘进下面的框、点「导入分享码」，就能得到同样的建筑（同时会存进他的模板库）。</div>
+      <div class="btnrow">
+        <button id="btnShareGen" class="primary">用当前选区生成分享码</button>
+        <button id="btnShareSaveTpl">把选区存进我的模板</button>
+      </div>
+      <textarea id="shareText" rows="7" placeholder="生成的分享码会出现在这里；也可以把别人发给你的分享码粘进来，然后点「导入分享码」"></textarea>
+      <div class="btnrow">
+        <button id="btnShareImport">导入分享码</button>
+        <button id="btnShareCopy">复制这段码</button>
+      </div>
+      <div id="shareInfo" class="hint"></div>
+    </div>
+  </div>
+</dialog>
+
+</body>
+</html>
