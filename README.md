@@ -212,30 +212,29 @@
 
 ## 十二、开发者信息
 
+仓库里就是可以直接部署的静态站点（纯前端，没有构建步骤）：
+
 ```
-mc-builder/
+（仓库根目录）
 ├─ index.html          界面与样式
-├─ 启动.bat            双击打开（电脑）
-├─ serve.mjs           零依赖静态服务器（局域网自用：node serve.mjs）
 ├─ js/
 │  ├─ nbt.js           NBT 读写 + gzip
 │  ├─ blocks.js        方块库（颜色 / 形状 / 状态属性）
 │  ├─ world.js         16³ 分块稀疏体素世界
 │  ├─ mesh.js          体素 → 三角网格（含 AO、朝向旋转）
-│  ├─ gl.js            WebGL2 渲染器
+│  ├─ gl.js            WebGL2 渲染器（含分层裁剪）
 │  ├─ schem.js         .litematic / .schem / .nbt 编解码
 │  ├─ templates.js     模板旋转、镜像、缩略图、本地库
 │  ├─ brush.js         笔刷形状：方块/球形/圆柱/不规则/自定义
 │  ├─ sharecode.js     分享码编解码（二进制 + gzip + base64url）
 │  ├─ presets.js       13 个内置建筑框架
 │  └─ app.js           交互、选区、粘贴、导入导出、界面
-└─ test/
-   ├─ format.test.mjs    存档格式往返测试（46 项）
-   ├─ features.test.mjs  笔刷几何 / 分享码 / 内置框架（29 项）
-   ├─ drive-script.js    浏览器端到端断言
-   ├─ driver.js          视觉验证（截图用）
-   └─ build-pages.cjs    用真实 index.html 生成测试页
+├─ README.md
+└─ .nojekyll           GitHub Pages 用
 ```
+
+自动化测试（`test/`）、本地启动脚本（`启动.bat` / `启动手机版.bat`）和 `serve.mjs` 在离线包 `Katirio-离线版.zip` 里，仓库只放部署用的文件。
+
 
 跑测试：
 
