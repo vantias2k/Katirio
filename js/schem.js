@@ -171,7 +171,7 @@
     const now = Date.now();
     const metadata = NBT.compound({
       Name: NBT.str((meta && meta.name) || '未命名建筑'),
-      Author: NBT.str((meta && meta.author) || '方块工坊'),
+      Author: NBT.str((meta && meta.author) || 'Katirio'),
       Description: NBT.str((meta && meta.description) || ''),
       EnclosingSize: vec3iTag(sx, sy, sz),
       RegionCount: NBT.int(1),
@@ -214,7 +214,7 @@
 
     const metaCompound = {
       Name: NBT.str((meta && meta.name) || '未命名建筑'),
-      Author: NBT.str((meta && meta.author) || '方块工坊')
+      Author: NBT.str((meta && meta.author) || 'Katirio')
     };
     if (meta && meta.description) metaCompound.Description = NBT.str(meta.description);
 

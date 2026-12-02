@@ -575,7 +575,7 @@
 
   function exportTemplates() {
     if (!S.tpls.length) { toast('模板库是空的'); return; }
-    download(templatesToJSON(), '方块工坊-模板库-' + timestamp() + '.json', 'application/json');
+    download(templatesToJSON(), 'Katirio-模板库-' + timestamp() + '.json', 'application/json');
     toast('已导出 ' + S.tpls.length + ' 个模板');
   }
 
@@ -1033,8 +1033,8 @@
     if (!region) { toast('这个世界还是空的，先搭点东西吧'); return; }
     const meta = {
       name: S.projectName,
-      author: '方块工坊',
-      description: '由方块工坊生成',
+      author: 'Katirio',
+      description: '由Katirio生成',
       dataVersion: Schem.DATA_VERSION
     };
     const base = (S.projectName || 'building').replace(/[\\/:*?"<>|]/g, '_') + '-' + timestamp();

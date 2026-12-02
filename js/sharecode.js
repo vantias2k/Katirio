@@ -162,7 +162,7 @@
 
     const r = new R(plain);
     for (const b of MAGIC) {
-      if (r.u8() !== b) throw new Error('不是方块工坊的分享码');
+      if (r.u8() !== b) throw new Error('不是Katirio的分享码');
     }
     const ver = r.u8();
     if (ver !== VERSION) throw new Error('分享码版本不支持（v' + ver + '）');
