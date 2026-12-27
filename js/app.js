@@ -1374,10 +1374,12 @@
     }
 
     // 2D 俯视模式：WASD 平移地图（东=右、北=上），Space/Shift 调高度
+    // 「上下」模式里 W/S 改为调高度（和摇杆的上下模式一致）
     if (S.mode === '2d') {
+      const udMode = S.joystick.mode === 'ud';
       let mx = 0, mz = 0, my = 0;
-      if (k.has('w') || k.has('W') || k.has('ArrowUp')) mz -= 1;
-      if (k.has('s') || k.has('S') || k.has('ArrowDown')) mz += 1;
+      if (k.has('w') || k.has('W') || k.has('ArrowUp')) { if (udMode) my += 1; else mz -= 1; }
+      if (k.has('s') || k.has('S') || k.has('ArrowDown')) { if (udMode) my -= 1; else mz += 1; }
       if (k.has('d') || k.has('D') || k.has('ArrowRight')) mx += 1;
       if (k.has('a') || k.has('A') || k.has('ArrowLeft')) mx -= 1;
       if (k.has(' ')) my += 1;
@@ -1397,9 +1399,10 @@
     fx /= fl; fz /= fl;
     const rx = -fz, rz = fx;
 
+    const udMode = S.joystick.mode === 'ud';
     let mx = 0, my = 0, mz = 0;
-    if (k.has('w') || k.has('W') || k.has('ArrowUp')) { mx += fx; mz += fz; }
-    if (k.has('s') || k.has('S') || k.has('ArrowDown')) { mx -= fx; mz -= fz; }
+    if (k.has('w') || k.has('W') || k.has('ArrowUp')) { if (udMode) my += 1; else { mx += fx; mz += fz; } }
+    if (k.has('s') || k.has('S') || k.has('ArrowDown')) { if (udMode) my -= 1; else { mx -= fx; mz -= fz; } }
     if (k.has('d') || k.has('D') || k.has('ArrowRight')) { mx += rx; mz += rz; }
     if (k.has('a') || k.has('A') || k.has('ArrowLeft')) { mx -= rx; mz -= rz; }
     if (k.has(' ')) my += 1;
@@ -1864,15 +1867,33 @@
     });
 
     if (modeBtn) {
-      modeBtn.addEventListener('click', () => {
-        S.joystick.mode = S.joystick.mode === 'lr' ? 'ud' : 'lr';
-        modeBtn.textContent = S.joystick.mode === 'lr' ? '左右' : '上下';
-        modeBtn.classList.toggle('ud', S.joystick.mode === 'ud');
-        modeBtn.title = S.joystick.mode === 'lr'
-          ? '当前：左右 + 前后移动，点一下切成上下'
-          : '当前：上下升降，点一下切成左右';
-      });
+      modeBtn.addEventListener('click', toggleMoveMode);
     }
+  }
+
+  /** 同步「左右 / 上下」两种移动模式的所有 UI（手机摇杆按钮 + 电脑顶栏按钮） */
+  function applyMoveModeUI() {
+    const ud = S.joystick.mode === 'ud';
+    const lbl = $('#moveModeLabel');
+    if (lbl) lbl.textContent = ud ? '上下' : '左右';
+    const top = $('#btnMoveMode');
+    if (top) {
+      top.classList.toggle('ud', ud);
+      top.title = ud ? '当前：W 上升 / S 下降，点一下切回前后移动（快捷键 V）'
+        : '当前：W 前进 / S 后退，点一下切成上下移动（快捷键 V）';
+    }
+    const joy = $('#joyMode');
+    if (joy) {
+      joy.textContent = ud ? '上下' : '左右';
+      joy.classList.toggle('ud', ud);
+      joy.title = ud ? '当前：上下升降，点一下切成左右' : '当前：左右 + 前后移动，点一下切成上下';
+    }
+  }
+
+  function toggleMoveMode() {
+    S.joystick.mode = S.joystick.mode === 'ud' ? 'lr' : 'ud';
+    applyMoveModeUI();
+    toast(S.joystick.mode === 'ud' ? '移动模式：上下（W 上升 / S 下降）' : '移动模式：左右前后（W 前进 / S 后退）');
   }
 
   /** 横屏按钮：全屏 + 锁定横屏（安卓 Chrome 支持；iOS 不支持自动旋转，需要手动横过来） */
@@ -2006,6 +2027,7 @@
         case 'r': case 'R': rotateStamp(); return;
         case 'm': case 'M': mirrorStamp(); return;
         case 'f': case 'F': fillSelection(false); return;
+        case 'v': case 'V': toggleMoveMode(); return;
         case 'Delete': clearSelection(); return;
         case '[': adjustBrushSize(-2); return;
         case ']': adjustBrushSize(2); return;
@@ -2192,6 +2214,8 @@
       renderBrushDialog();
       $('#brushDlg').showModal();
     });
+    $('#btnMoveMode').addEventListener('click', toggleMoveMode);
+    applyMoveModeUI();
     $('#btnCloseBrush').addEventListener('click', () => $('#brushDlg').close());
     $$('#brushShapes button').forEach(b => {
       b.addEventListener('click', () => setBrushShape(b.getAttribute('data-shape')));

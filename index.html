@@ -337,6 +337,9 @@
     margin-bottom: 18px;
   }
   #joyMode.ud { border-color: var(--accent2); color: var(--accent2); }
+  #btnMoveMode b { color: var(--accent2); font-weight: 600; }
+  #btnMoveMode.ud { border-color: var(--accent2); }
+  #btnMoveMode.ud b { color: var(--accent2); }
   #backdrop {
     display: none; position: fixed; inset: 0; z-index: 35;
     background: rgba(0, 0, 0, .5);
@@ -346,6 +349,7 @@
 
   @media (max-width: 860px), (pointer: coarse) and (max-width: 1100px) {
     #joystick { display: flex; }
+    .only-desktop { display: none !important; }
     #topbar { height: auto; flex: 0 0 auto; flex-wrap: wrap; padding: 6px 8px; gap: 6px; row-gap: 6px; align-items: flex-start; }
     #topbar .group { flex-wrap: wrap; max-width: 100%; flex: 0 0 auto; }
     #topbar .group.grow { display: none; }
@@ -431,6 +435,7 @@
     </div>
     <div class="group">
       <button id="btnBrush" title="笔刷形状 / 大小 / 密度">笔刷 <b id="brushLabel">方块 3</b></button>
+      <button id="btnMoveMode" class="only-desktop" title="切换 W/S：前后 或 上下（快捷键 V）">移动 <b id="moveModeLabel">左右</b></button>
       <button id="btnFrame" title="内置建筑框架与分享码">建筑框架</button>
     </div>
     <div class="group grow"></div>
