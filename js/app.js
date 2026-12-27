@@ -27,6 +27,7 @@
     autoFacing: true,
     mode: 'build',              // build | select | 2d
     layer: { anchor: 'bottom', pos: 0, count: 1 },
+    joystick: { active: false, x: 0, y: 0, mode: 'lr' },   // lr = 左右/前后，ud = 左右/上下
     brush: { shape: 'cube', size: 3, density: 0.5, hollow: false, customId: null },
     customBrushes: [],
     brushGhostSig: '',
@@ -1142,6 +1143,34 @@
     const slow = k.has('Alt') ? 0.3 : 1;
     const speed = S.cam.speed * fast * slow;
 
+    // 虚拟摇杆优先：左右/前后 或 左右/上下
+    if (S.joystick.active) {
+      const jx = S.joystick.x, jy = S.joystick.y;
+      const sp = speed * dt;
+      if (S.mode === '2d') {
+        if (S.joystick.mode === 'lr') {
+          S.cam.eye[0] += jx * sp;
+          S.cam.eye[2] -= jy * sp;
+        } else {
+          S.cam.eye[1] = Math.max(3, Math.min(400, S.cam.eye[1] * Math.exp(-jy * dt * 1.6)));
+        }
+        updateHover();
+        return;
+      }
+      const basis = camBasis();
+      const flat = norm([basis.dir[0], 0, basis.dir[2]]);
+      if (S.joystick.mode === 'lr') {
+        S.cam.eye[0] += (basis.right[0] * jx + flat[0] * jy) * sp;
+        S.cam.eye[2] += (basis.right[2] * jx + flat[2] * jy) * sp;
+      } else {
+        S.cam.eye[0] += basis.right[0] * jx * sp;
+        S.cam.eye[2] += basis.right[2] * jx * sp;
+        S.cam.eye[1] += jy * sp;
+      }
+      updateHover();
+      return;
+    }
+
     // 2D 俯视模式：WASD 平移地图（东=右、北=上），Space/Shift 调高度
     if (S.mode === '2d') {
       let mx = 0, mz = 0, my = 0;
@@ -1558,6 +1587,112 @@
     canvas.addEventListener('touchcancel', () => { cancelLong(); gesture = null; }, { passive: false });
   }
 
+  /* ---------------- 虚拟摇杆（手机左下角） ---------------- */
+  function bindJoystick() {
+    const base = $('#joyBase');
+    const knob = $('#joyKnob');
+    const modeBtn = $('#joyMode');
+    if (!base || !knob) return;
+
+    let touchId = null;
+    let cx = 0, cy = 0, radius = 40;
+
+    const apply = (clientX, clientY) => {
+      let dx = clientX - cx, dy = clientY - cy;
+      const len = Math.hypot(dx, dy);
+      if (len > radius) { dx = dx / len * radius; dy = dy / len * radius; }
+      knob.style.transform = 'translate(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px)';
+      S.joystick.x = dx / radius;          // 右为正
+      S.joystick.y = -dy / radius;         // 上为正
+    };
+
+    const reset = () => {
+      touchId = null;
+      S.joystick.active = false;
+      S.joystick.x = 0;
+      S.joystick.y = 0;
+      knob.style.transform = 'translate(0px,0px)';
+    };
+
+    base.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const r = base.getBoundingClientRect();
+      cx = r.left + r.width / 2;
+      cy = r.top + r.height / 2;
+      radius = Math.max(24, r.width / 2 - 20);
+      const t = e.changedTouches[0];
+      touchId = t.identifier;
+      S.joystick.active = true;
+      apply(t.clientX, t.clientY);
+    }, { passive: false });
+
+    base.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === touchId) {
+          apply(e.changedTouches[i].clientX, e.changedTouches[i].clientY);
+        }
+      }
+    }, { passive: false });
+
+    const up = (e) => {
+      e.preventDefault();
+      reset();
+    };
+    base.addEventListener('touchend', up, { passive: false });
+    base.addEventListener('touchcancel', up, { passive: false });
+
+    // 鼠标也能用（方便电脑上快速检查摇杆）
+    base.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      const r = base.getBoundingClientRect();
+      cx = r.left + r.width / 2;
+      cy = r.top + r.height / 2;
+      radius = Math.max(24, r.width / 2 - 20);
+      S.joystick.active = true;
+      apply(e.clientX, e.clientY);
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (S.joystick.active) apply(e.clientX, e.clientY);
+    });
+    window.addEventListener('mouseup', () => {
+      if (S.joystick.active) reset();
+    });
+
+    if (modeBtn) {
+      modeBtn.addEventListener('click', () => {
+        S.joystick.mode = S.joystick.mode === 'lr' ? 'ud' : 'lr';
+        modeBtn.textContent = S.joystick.mode === 'lr' ? '左右' : '上下';
+        modeBtn.classList.toggle('ud', S.joystick.mode === 'ud');
+        modeBtn.title = S.joystick.mode === 'lr'
+          ? '当前：左右 + 前后移动，点一下切成上下'
+          : '当前：上下升降，点一下切成左右';
+      });
+    }
+  }
+
+  /** 横屏按钮：全屏 + 锁定横屏（安卓 Chrome 支持；iOS 不支持自动旋转，需要手动横过来） */
+  function toggleLandscape() {
+    const el = document.documentElement;
+    if (!document.fullscreenElement) {
+      const req = el.requestFullscreen ? el.requestFullscreen() : Promise.reject(new Error('no fullscreen'));
+      Promise.resolve(req).then(() => {
+        if (screen.orientation && screen.orientation.lock) {
+          return screen.orientation.lock('landscape').catch(() => { });
+        }
+      }).then(() => {
+        toast('横屏模式：全屏显示，再点一次退出');
+      }).catch(() => {
+        toast('这个浏览器不支持自动横屏，请把手机横过来（或打开系统自动旋转）');
+      });
+    } else {
+      try { screen.orientation && screen.orientation.unlock && screen.orientation.unlock(); } catch (e) { }
+      if (document.exitFullscreen) document.exitFullscreen();
+    }
+  }
+
   /* ---------------- 输入 ---------------- */
   function bindInput() {
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1708,7 +1843,7 @@
     const dt = Math.min(0.05, (now - lastTime) / 1000 || 0);
     lastTime = now;
 
-    if (S.mouse.inside || S.keys.size) updateCamera(dt);
+    if (S.mouse.inside || S.keys.size || S.joystick.active) updateCamera(dt);
     processDirty(16, 12);
 
     if (S.stamp) updateStampBase();
@@ -2017,7 +2152,8 @@
       pick2D,
       currentRegion,
       /* 手机端 */
-      toggleDrawer, closeDrawers, isMobileLayout
+      toggleDrawer, closeDrawers, isMobileLayout,
+      tickCamera(dt) { updateCamera(dt || 0.1); }
     };
 
     /* 手机端抽屉 */
@@ -2029,6 +2165,13 @@
       btn.addEventListener('click', closeDrawers);
     });
     bindTouch();
+    bindJoystick();
+    const bLand = $('#btnLandscape');
+    if (bLand) bLand.addEventListener('click', toggleLandscape);
+    document.addEventListener('fullscreenchange', () => {
+      const lb = $('#btnLandscape');
+      if (lb) lb.textContent = document.fullscreenElement ? '退出横屏' : '横屏';
+    });
 
     requestAnimationFrame(frame);
   }

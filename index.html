@@ -273,6 +273,38 @@
     padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 12px;
   }
   .drawerClose { padding: 4px 10px; font-size: 12px; }
+
+  /* ---------- 虚拟摇杆（左下角） ---------- */
+  #joystick {
+    position: fixed; left: 14px; bottom: 40px; z-index: 46;
+    display: none; align-items: flex-end; gap: 8px;
+    touch-action: none; -webkit-user-select: none; user-select: none;
+  }
+  .joyBase {
+    width: 112px; height: 112px; border-radius: 50%;
+    background: rgba(18, 26, 36, .5);
+    border: 2px solid rgba(120, 160, 210, .4);
+    position: relative; touch-action: none;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, .45);
+  }
+  .joyKnob {
+    position: absolute; left: 50%; top: 50%; width: 46px; height: 46px;
+    margin: -23px 0 0 -23px; border-radius: 50%;
+    background: rgba(150, 190, 240, .82);
+    border: 2px solid rgba(255, 255, 255, .55);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .5);
+    will-change: transform;
+  }
+  .joyHint {
+    position: absolute; left: 50%; bottom: -18px; transform: translateX(-50%);
+    font-size: 10px; color: rgba(200, 215, 235, .65); white-space: nowrap; pointer-events: none;
+  }
+  #joyMode {
+    padding: 7px 11px; font-size: 12px; border-radius: 9px;
+    background: rgba(18, 26, 36, .8); border: 1px solid #2b3a4f; color: #cfe0f5;
+    margin-bottom: 18px;
+  }
+  #joyMode.ud { border-color: var(--accent2); color: var(--accent2); }
   #backdrop {
     display: none; position: fixed; inset: 0; z-index: 35;
     background: rgba(0, 0, 0, .5);
@@ -281,6 +313,7 @@
   #view { touch-action: none; }
 
   @media (max-width: 860px), (pointer: coarse) and (max-width: 1100px) {
+    #joystick { display: flex; }
     #topbar { height: auto; flex: 0 0 auto; flex-wrap: wrap; padding: 6px 8px; gap: 6px; row-gap: 6px; align-items: flex-start; }
     #topbar .group { flex-wrap: wrap; max-width: 100%; flex: 0 0 auto; }
     #topbar .group.grow { display: none; }
@@ -320,6 +353,24 @@
     #tplList { grid-template-columns: 1fr 1fr; }
   }
 
+  /* 触屏设备（哪怕横屏后宽度超过 860）也显示摇杆 */
+  @media (pointer: coarse) {
+    #joystick { display: flex; }
+  }
+
+  /* 手机横屏：压缩顶栏和状态栏，把高度让给 3D 视图 */
+  @media (orientation: landscape) and (max-height: 560px) {
+    #topbar { padding: 4px 8px; gap: 4px 6px; }
+    #topbar button { padding: 5px 8px; font-size: 11px; }
+    .brand b { font-size: 12px; }
+    #status { display: none; }
+    #hud { font-size: 10px; padding: 4px 8px; }
+    #joystick { bottom: 16px; left: 12px; }
+    .joyBase { width: 96px; height: 96px; }
+    .joyHint { display: none; }
+    #joyMode { margin-bottom: 0; }
+  }
+
 </style>
 </head>
 <body>
@@ -329,6 +380,7 @@
     <div class="group only-mobile">
       <button id="btnPanelLeft">☰ 方块</button>
       <button id="btnPanelRight">☰ 面板</button>
+      <button id="btnLandscape" title="全屏并锁定横屏">横屏</button>
     </div>
     <div class="group" id="fileGroup">
       <button id="btnNew">新建</button>
@@ -475,6 +527,14 @@
 </div>
 
 <div id="backdrop"></div>
+
+<div id="joystick">
+  <div class="joyBase" id="joyBase">
+    <div class="joyKnob" id="joyKnob"></div>
+    <span class="joyHint">拖我移动</span>
+  </div>
+  <button id="joyMode" title="切换摇杆控制：左右 / 上下">左右</button>
+</div>
 
 <input type="file" id="fileInput" hidden>
 <input type="file" id="tplFileInput" hidden>
