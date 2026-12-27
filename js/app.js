@@ -221,6 +221,16 @@
       const ray = screenRay(S.mouse.x, S.mouse.y);
       hit = raycast(ray.origin, ray.dir, 220);
       if (!hit) hit = groundHover(ray.origin, ray.dir);
+      if (!hit && S.mode === 'select') {
+        // 选区模式下看向天空：取射线前方 40 格处的空气格
+        const t = 40;
+        hit = {
+          x: Math.floor(ray.origin[0] + ray.dir[0] * t),
+          y: Math.floor(ray.origin[1] + ray.dir[1] * t),
+          z: Math.floor(ray.origin[2] + ray.dir[2] * t),
+          nx: 0, ny: 1, nz: 0, dist: t, air: true
+        };
+      }
     }
     S.hover = hit;
 
@@ -362,8 +372,12 @@
   }
 
   function setCorner(which) {
-    if (!S.hover || S.hover.ground) { toast('准星要指向一个已有方块（或已建好的建筑）'); return; }
-    S.sel[which] = [S.hover.x, S.hover.y, S.hover.z];
+    if (!S.hover) { toast('把鼠标移到要选的方块上（空的地方也算空气方块）'); return; }
+    // 选区可以选空气：地面上的格按 y+1 落点（地面之上的空气格），其余按实际格坐标
+    const p = S.hover.ground
+      ? [S.hover.x, S.hover.y + 1, S.hover.z]
+      : [S.hover.x, S.hover.y, S.hover.z];
+    S.sel[which] = p;
     // 选区变了：重新夹紧 2D 层范围，并更新「2D 编辑」按钮可用状态
     clampLayer();
     updateModeUI();
@@ -634,6 +648,60 @@
       info.textContent = '自带内容：' + S.official.brushes.length + ' 个笔刷、' + S.official.templates.length + ' 个模板' +
         (staged ? '（其中 ' + staged + ' 个是本机草稿）' : '');
     }
+  }
+
+  /* ---------------- 开发模式：选区 → 自带模板 ---------------- */
+  function openSelTplDialog() {
+    const b = selBounds();
+    if (!b) { toast('请先框选一个区域（1 / 2 键或选区模式）'); return; }
+    const nameEl = $('#selTplName');
+    if (nameEl) nameEl.value = '';
+    const info = $('#selTplInfo');
+    if (info) info.textContent = '当前选区 ' + (b.x1 - b.x0 + 1) + ' × ' + (b.y1 - b.y0 + 1) + ' × ' + (b.z1 - b.z0 + 1);
+    $('#selTplDlg').showModal();
+  }
+
+  function selectionBlocks() {
+    const b = selBounds();
+    if (!b) return null;
+    const blocks = [];
+    for (let y = b.y0; y <= b.y1; y++) {
+      for (let z = b.z0; z <= b.z1; z++) {
+        for (let x = b.x0; x <= b.x1; x++) {
+          if (S.world.get(x, y, z) !== 0) blocks.push({ x: x, y: y, z: z });
+        }
+      }
+    }
+    return blocks;
+  }
+
+  function selToOfficialBrush() {
+    const blocks = selectionBlocks();
+    if (!blocks || !blocks.length) { toast('选区里没有方块'); return; }
+    if (blocks.length > 4000) { toast('选区太大（' + blocks.length + ' 格），笔刷模板最多 4000 格'); return; }
+    const offsets = MCBrush.offsetsFromBlocks(blocks);
+    const nameEl = $('#selTplName');
+    const name = ((nameEl && nameEl.value) || '').trim() || ('自带笔刷 ' + (S.official.brushes.length + 1));
+    const item = { id: officialId('off_b', { name: name, offsets: offsets }), name: name, offsets: offsets };
+    if (S.official.brushes.some(x => x.id === item.id)) { toast('已经有相同的自带笔刷了'); return; }
+    S.staging.brushes.push(item);
+    S.official.brushes.push(item);
+    persistStaging();
+    renderBrushDialog();
+    updateDevUI();
+    $('#selTplDlg').close();
+    toast('已加入自带笔刷模板：' + name + '（' + offsets.length + ' 格）');
+  }
+
+  function selToOfficialTemplate() {
+    const b = selBounds();
+    if (!b) { toast('请先框选一个区域'); return; }
+    const region = S.world.extract(b.x0, b.y0, b.z0, b.x1, b.y1, b.z1);
+    const nameEl = $('#selTplName');
+    const name = ((nameEl && nameEl.value) || '').trim() || ('自带模板 ' + (S.official.templates.length + 1));
+    const tpl = Tpl.fromRegion(region, name);
+    promoteTemplate(tpl);
+    $('#selTplDlg').close();
   }
 
   /* ---------------- 模板库 ---------------- */
@@ -1668,11 +1736,15 @@
     else openDrawer(side);
   }
 
-  /** 触屏动作：轻点 = 放 / 长按 = 拆（选区模式下分别是 B / A 点） */
+  /** 触屏动作：轻点 = 放 / 长按 = 拆；选区模式下双击 = B 点、长按 = A 点 */
   function doTouchAction(kind) {
     if (!S.mouse.inside) return;
     updateHover();
-    if (S.mode === 'select') { setCorner(kind === 'tap' ? 'b' : 'a'); return; }
+    if (S.mode === 'select') {
+      if (kind === 'dbl') setCorner('b');
+      else if (kind === 'long') setCorner('a');
+      return;
+    }
     if (S.mode === '2d') {
       if (kind === 'tap') placeAt2D(); else breakAt2D();
       return;
@@ -1687,6 +1759,7 @@
     let sx = 0, sy = 0, lx = 0, ly = 0, moved = 0, t0 = 0;
     let longTimer = null, consumed = false;
     let midX = 0, midY = 0, pinch = 0, pinchStartEye = 0;
+    let lastTapAt = 0, lastTapX = 0, lastTapY = 0;
 
     const cancelLong = () => { if (longTimer) { clearTimeout(longTimer); longTimer = null; } };
     const panK = () => Math.max(0.02, Math.abs(S.cam.eye[1]) * 0.004);
@@ -1782,9 +1855,26 @@
 
     const end = (e) => {
       cancelLong();
-      const tapLike = (gesture === 'one' && !consumed && moved < 12 && (Date.now() - t0) < 450);
+      const now = Date.now();
+      const tapLike = (gesture === 'one' && !consumed && moved < 12 && (now - t0) < 450);
+      const tapX = lx, tapY = ly;
       gesture = null;
-      if (tapLike) doTouchAction('tap');
+      if (tapLike) {
+        if (S.mode === 'select') {
+          // 选区模式：双击选点（防误触），单击只给提示
+          if (now - lastTapAt < 380 && Math.abs(tapX - lastTapX) + Math.abs(tapY - lastTapY) < 40) {
+            lastTapAt = 0;
+            doTouchAction('dbl');
+          } else {
+            lastTapAt = now;
+            lastTapX = tapX;
+            lastTapY = tapY;
+            toast('再点一次选中这个方块（双击选点）');
+          }
+        } else {
+          doTouchAction('tap');
+        }
+      }
       if (!e.touches || e.touches.length === 0) S.mouse.inside = false;
       updateHud();
     };
@@ -2298,6 +2388,10 @@
     });
     $('#btnExportOfficial').addEventListener('click', exportOfficialFile);
     $('#btnClearStaging').addEventListener('click', clearOfficialStaging);
+    $('#btnSelTpl').addEventListener('click', openSelTplDialog);
+    $('#btnCloseSelTpl').addEventListener('click', () => $('#selTplDlg').close());
+    $('#btnSelTplBrush').addEventListener('click', selToOfficialBrush);
+    $('#btnSelTplStruct').addEventListener('click', selToOfficialTemplate);
     $('#btnSelA').addEventListener('click', () => setCorner('a'));
     $('#btnSelB').addEventListener('click', () => setCorner('b'));
     $('#btnCopySel').addEventListener('click', copySelection);
@@ -2367,6 +2461,9 @@
       promoteBrush,
       exportOfficialFile,
       clearOfficialStaging,
+      openSelTplDialog,
+      selToOfficialBrush,
+      selToOfficialTemplate,
       /* 新功能调试接口 */
       setBrush(b) { Object.assign(S.brush, b); resetBrushGhost(); updateBrushLabel(); renderBrushDialog(); },
       getBrush() { return S.brush; },

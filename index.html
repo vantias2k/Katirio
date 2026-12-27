@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Katirio · Minecraft 建筑编辑器</title>
+<title>Katirio · 方块编辑器</title>
 <style>
   :root {
     --bg: #0e1218;
@@ -412,7 +412,7 @@
 <body>
 <div id="app">
   <header id="topbar">
-    <div class="brand"><b>Katirio</b><span>Minecraft 1.21 建筑编辑器</span><span id="devBadge" class="devBadge" hidden>开发版</span></div>
+    <div class="brand"><b>Katirio</b><span>方块编辑器</span><span id="devBadge" class="devBadge" hidden>开发版</span></div>
     <div class="group only-mobile">
       <button id="btnPanelLeft">☰ 方块</button>
       <button id="btnPanelRight">☰ 面板</button>
@@ -509,6 +509,9 @@
         <h3>开发模式 <span class="devTag">本地</span></h3>
         <div class="hint">
           本地打开时出现：把做好的笔刷 / 模板点 ★ 加入「自带」，再导出 <code>official.js</code> 覆盖源码里的 <code>js/official.js</code>，最后运行 <code>发布.bat</code>。
+        </div>
+        <div class="btnrow">
+          <button id="btnSelTpl" title="把当前选区直接做成自带的笔刷模板或结构模板">将选区设为模板…</button>
         </div>
         <div class="btnrow">
           <button id="btnExportOfficial">导出 official.js</button>
@@ -697,8 +700,29 @@
   </div>
 </dialog>
 
-<dialog id="frameDlg" class="wide">
+<dialog id="selTplDlg">
   <div class="dlgHead">
+    <span>将选区设为模板</span>
+    <button id="btnCloseSelTpl" class="ghost">关闭</button>
+  </div>
+  <div class="dlgBody">
+    <div class="field">
+      <label>名字</label>
+      <input type="text" id="selTplName" placeholder="例如：窗-双扇 / 小树 / 石堆">
+    </div>
+    <div class="hint">
+      <b>笔刷模板</b>：只取形状，之后用你手上当前选的方块去刷，会出现在「自带笔刷」里。<br>
+      <b>结构模板</b>：保留每个方块的种类和朝向，整块贴，会出现在「自带模板」里。
+    </div>
+    <div class="btnrow" style="margin-top:10px">
+      <button id="btnSelTplBrush" class="primary">笔刷模板</button>
+      <button id="btnSelTplStruct">结构模板</button>
+    </div>
+    <div id="selTplInfo" class="hint" style="margin-top:8px"></div>
+  </div>
+</dialog>
+
+<dialog id="frameDlg" class="wide">  <div class="dlgHead">
     <span>建筑框架</span>
     <div class="tabs">
       <button data-tab="presets" class="on">内置框架</button>
