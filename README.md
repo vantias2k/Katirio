@@ -242,15 +242,46 @@
 
 ```powershell
 node test/format.test.mjs      # 46 项
-node test/features.test.mjs    # 29 项
+node test/features.test.mjs    # 35 项
 
 # 浏览器端到端：先由真实 index.html 生成 _test.html，再无头跑
 node test/build-pages.cjs
 msedge --headless=new --no-sandbox --enable-unsafe-swiftshader --use-angle=swiftshader `
   --user-data-dir=test/profile --window-size=1500,950 --virtual-time-budget=35000 --dump-dom `
-  "file:///<项目路径>/_test.html"                 # 阶段一：19 组
+  "file:///<项目路径>/_test.html"                 # 阶段一：22 组
 msedge ... "file:///<项目路径>/_test.html?phase=2" # 阶段二：3 组（重载后恢复）
 ```
 
 `.litematic` 的位打包规则跟 Litematica 官方文档给出的样例做了逐位比对（`format.test.mjs` 里的 `unpack_matches_litematica_docs_example`）。
 浏览器测试页由 `index.html` 现场生成，所以测的就是真实界面，不会出现「测试页和真界面不一致」。
+
+
+---
+
+## 十三、开发与发布（分开的）
+
+| 位置 | 是什么 | 谁改 |
+|---|---|---|
+| 根目录 `index.html` + `js/` | **开发端**：源码，直接在这里改。本地双击 `index.html` 打开就是「开发版」（顶栏会出现「开发版」标签）。 | 你 / 我 |
+| `js/official.js` | **自带内容**：网页自带的笔刷和模板，随站点一起发布。 | 你 / 我 |
+| `dist/site/` | **实装端 1**：生成的静态站点，部署用。 | 自动生成，不要手改 |
+| `dist/repo/` | **实装端 2**：推 GitHub 的 git 仓库，就是线上那份。 | 自动生成，不要手改 |
+| `dist/Katirio-离线版.zip` | 发给别人离线用的压缩包。 | 手动打包 |
+
+### 改完代码 → 发布
+
+1. 改根目录的 `index.html` / `js/*.js`
+2. 双击 **`发布.bat`**（等于 `node build.mjs --push`）
+3. 约 1 分钟后 GitHub Pages 自动更新
+
+只生成不推送：`node build.mjs`。加 `--push` 才会 commit + push。
+
+### 做「自带笔刷 / 自带模板」
+
+1. 本地打开 `index.html`（开发版，右侧会出现「开发模式」区）
+2. 做笔刷：框选一块区域 → 笔刷面板「从选区生成笔刷」；做模板：框选 →「存选区为模板」
+3. 在「我的笔刷」或模板卡上点 **★** → 加入自带（先存成本机草稿，线上访客看不到）
+4. 点「**导出 official.js**」→ 下载 `official.js`
+5. 用它覆盖 `mc-builder\js\official.js`，然后双击 `发布.bat`
+
+线上想临时开开发模式：网址后加 `?dev=1`（例如 `https://vantias2k.github.io/Katirio/?dev=1`）。

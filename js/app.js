@@ -39,6 +39,8 @@
     redo: [],
     curOp: null,
     tpls: [],
+    official: { brushes: [], templates: [] },   // 自带内容：official.js + 本地草稿
+    staging: { brushes: [], templates: [] },     // 开发模式草稿（localStorage）
     projectName: '未命名建筑',
     savedSignature: -1,
     overlaySig: '',
@@ -519,6 +521,121 @@
     cancelStamp();
   }
 
+  /* ---------------- 自带内容（官方） ---------------- */
+  const OFFICIAL_STAGING_KEY = 'mcb.official.staging.v1';
+
+  function isDevMode() {
+    try {
+      if (/[?&]dev=1(&|$)/.test(location.search)) return true;
+      if (location.protocol === 'file:') return true;
+      const h = location.hostname;
+      if (h === 'localhost' || h === '127.0.0.1') return true;
+    } catch (e) { }
+    return false;
+  }
+
+  function officialId(prefix, data) {
+    const s = JSON.stringify(data);
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return prefix + '_' + (h >>> 0).toString(36);
+  }
+
+  function loadOfficial() {
+    const ship = (typeof KATIRIO_OFFICIAL !== 'undefined' && KATIRIO_OFFICIAL) || {};
+    const shipBrushes = Array.isArray(ship.brushes)
+      ? ship.brushes.filter(b => b && b.name && Array.isArray(b.offsets) && b.offsets.length) : [];
+    const shipTemplates = Array.isArray(ship.templates)
+      ? ship.templates.filter(t => t && t.size && Array.isArray(t.palette) && Array.isArray(t.blocks)) : [];
+    let staging = { brushes: [], templates: [] };
+    try {
+      const raw = localStorage.getItem(OFFICIAL_STAGING_KEY);
+      if (raw) staging = JSON.parse(raw) || staging;
+    } catch (e) { }
+    const merge = (a, b) => {
+      const out = a.slice();
+      for (const it of (b || [])) if (it && it.id && !out.some(x => x.id === it.id)) out.push(it);
+      return out;
+    };
+    S.staging = { brushes: staging.brushes || [], templates: staging.templates || [] };
+    S.official = {
+      brushes: merge(shipBrushes, S.staging.brushes),
+      templates: merge(shipTemplates, S.staging.templates)
+    };
+  }
+
+  function persistStaging() {
+    try { localStorage.setItem(OFFICIAL_STAGING_KEY, JSON.stringify(S.staging)); } catch (e) { }
+  }
+
+  function promoteBrush(c) {
+    const item = { id: officialId('off_b', { name: c.name, offsets: c.offsets }), name: c.name, offsets: c.offsets };
+    if (S.official.brushes.some(x => x.id === item.id)) { toast('这个笔刷已经是自带笔刷了'); return; }
+    S.staging.brushes.push(item);
+    S.official.brushes.push(item);
+    persistStaging();
+    renderBrushDialog();
+    updateDevUI();
+    toast('已加入自带笔刷：' + item.name);
+  }
+
+  function promoteTemplate(tpl) {
+    const j = JSON.parse(Tpl.toJson(tpl));
+    const item = {
+      id: officialId('off_t', { name: j.name, size: j.size, blocks: j.blocks }),
+      name: j.name, size: j.size, palette: j.palette, blocks: j.blocks
+    };
+    if (S.official.templates.some(x => x.id === item.id)) { toast('这个模板已经是自带模板了'); return; }
+    S.staging.templates.push(item);
+    S.official.templates.push(item);
+    persistStaging();
+    renderTemplates();
+    updateDevUI();
+    toast('已加入自带模板：' + item.name);
+  }
+
+  function officialData() {
+    return {
+      version: 1,
+      brushes: S.official.brushes.map(b => ({ id: b.id, name: b.name, offsets: b.offsets })),
+      templates: S.official.templates.map(t => ({ id: t.id, name: t.name, size: t.size, palette: t.palette, blocks: t.blocks }))
+    };
+  }
+
+  function officialFileText() {
+    return '/* Katirio 自带内容 —— 由开发模式导出，覆盖 js/official.js 后运行发布脚本。 */\n' +
+      '(function (root) {\n  root.KATIRIO_OFFICIAL = ' + JSON.stringify(officialData(), null, 2) + ';\n})(typeof window !== \'undefined\' ? window : globalThis);\n';
+  }
+
+  function exportOfficialFile() {
+    download(officialFileText(), 'official.js', 'text/javascript');
+    toast('已导出 official.js：替换 mc-builder\\js\\official.js 后运行 发布.bat');
+  }
+
+  function clearOfficialStaging() {
+    S.staging = { brushes: [], templates: [] };
+    try { localStorage.removeItem(OFFICIAL_STAGING_KEY); } catch (e) { }
+    loadOfficial();
+    renderTemplates();
+    renderBrushDialog();
+    updateDevUI();
+    toast('已清空自带草稿（official.js 里的内容还在）');
+  }
+
+  function updateDevUI() {
+    const dev = isDevMode();
+    const sec = $('#devSection');
+    if (sec) sec.hidden = !dev;
+    const badge = $('#devBadge');
+    if (badge) badge.hidden = !dev;
+    const info = $('#devInfo');
+    if (info) {
+      const staged = S.staging.brushes.length + S.staging.templates.length;
+      info.textContent = '自带内容：' + S.official.brushes.length + ' 个笔刷、' + S.official.templates.length + ' 个模板' +
+        (staged ? '（其中 ' + staged + ' 个是本机草稿）' : '');
+    }
+  }
+
   /* ---------------- 模板库 ---------------- */
   function loadTemplates() {
     try {
@@ -590,26 +707,24 @@
     }
   }
 
-  function renderTemplates() {
-    const box = $('#tplList');
-    box.innerHTML = '';
-    if (!S.tpls.length) {
-      const d = document.createElement('div');
-      d.className = 'tplEmpty';
-      d.textContent = '还没有模板。框选一块区域后点「存选区为模板」，就能反复使用门框、窗之类的构件。';
-      box.appendChild(d);
-      return;
+  function templateCard(tpl, isOfficial) {
+    const el = document.createElement('div');
+    el.className = 'tpl';
+    const cv = document.createElement('canvas');
+    cv.width = 128; cv.height = 96;
+    el.appendChild(cv);
+    if (isOfficial) {
+      const badge = document.createElement('span');
+      badge.className = 'tbadge';
+      badge.textContent = '自带';
+      el.appendChild(badge);
     }
-    for (const tpl of S.tpls) {
-      const el = document.createElement('div');
-      el.className = 'tpl';
-      const cv = document.createElement('canvas');
-      cv.width = 128; cv.height = 96;
-      el.appendChild(cv);
-      const nm = document.createElement('div');
-      nm.className = 'tname';
-      nm.textContent = tpl.name + ' (' + tpl.size.x + '×' + tpl.size.y + '×' + tpl.size.z + ')';
-      el.appendChild(nm);
+    const nm = document.createElement('div');
+    nm.className = 'tname';
+    nm.textContent = tpl.name + ' (' + tpl.size.x + '×' + tpl.size.y + '×' + tpl.size.z + ')';
+    el.appendChild(nm);
+
+    if (!isOfficial) {
       const del = document.createElement('button');
       del.className = 'tdel';
       del.textContent = '×';
@@ -621,12 +736,53 @@
         renderTemplates();
       });
       el.appendChild(del);
-      el.addEventListener('click', () => {
-        startStamp(Tpl.fromJson(JSON.parse(Tpl.toJson(tpl))), tpl.name);
-        toast('模板已跟随准星，左键确认，R 旋转，Esc 取消');
-      });
-      box.appendChild(el);
-      try { Tpl.renderThumb(cv, tpl); } catch (e) { /* 忽略缩略图错误 */ }
+
+      if (isDevMode()) {
+        const star = document.createElement('button');
+        star.className = 'tstar';
+        star.textContent = '★';
+        star.title = '设为自带模板（开发模式）';
+        star.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          promoteTemplate(tpl);
+        });
+        el.appendChild(star);
+      }
+    }
+
+    el.addEventListener('click', () => {
+      startStamp(Tpl.fromJson(JSON.parse(Tpl.toJson(tpl))), tpl.name);
+      toast('模板已跟随准星，左键确认，R 旋转，Esc 取消');
+    });
+    try { Tpl.renderThumb(cv, tpl); } catch (e) { /* 忽略缩略图错误 */ }
+    return el;
+  }
+
+  function renderTemplates() {
+    const box = $('#tplList');
+    box.innerHTML = '';
+    const official = S.official.templates;
+    const mine = S.tpls;
+    if (!official.length && !mine.length) {
+      const d = document.createElement('div');
+      d.className = 'tplEmpty';
+      d.textContent = '还没有模板。框选一块区域后点「存选区为模板」，就能反复使用门框、窗之类的构件。';
+      box.appendChild(d);
+      return;
+    }
+    if (official.length) {
+      const h = document.createElement('div');
+      h.className = 'tplGroup';
+      h.textContent = '自带模板';
+      box.appendChild(h);
+      for (const t of official) box.appendChild(templateCard(t, true));
+    }
+    if (mine.length) {
+      const h = document.createElement('div');
+      h.className = 'tplGroup';
+      h.textContent = '我的模板';
+      box.appendChild(h);
+      for (const t of mine) box.appendChild(templateCard(t, false));
     }
   }
 
@@ -645,17 +801,22 @@
     try { localStorage.setItem(CUSTOM_BRUSH_KEY, JSON.stringify(S.customBrushes)); } catch (e) { }
   }
 
+  function findBrushById(id) {
+    return S.customBrushes.filter(x => x.id === id)[0] ||
+      S.official.brushes.filter(x => x.id === id)[0] || null;
+  }
+
   function currentBrush() {
     const b = S.brush;
     if (b.shape === 'custom') {
-      const c = S.customBrushes.filter(x => x.id === b.customId)[0];
+      const c = findBrushById(b.customId);
       return { shape: 'custom', offsets: c ? c.offsets : [], size: 1 };
     }
     return { shape: b.shape, size: b.size, density: b.density, hollow: b.hollow };
   }
 
   function customBrushName() {
-    const c = S.customBrushes.filter(x => x.id === S.brush.customId)[0];
+    const c = findBrushById(S.brush.customId);
     return c ? c.name : '未选择';
   }
 
@@ -673,8 +834,9 @@
 
   function setBrushShape(shape) {
     S.brush.shape = shape;
-    if (shape === 'custom' && !S.brush.customId && S.customBrushes.length) {
-      S.brush.customId = S.customBrushes[0].id;
+    if (shape === 'custom' && !S.brush.customId) {
+      const first = S.customBrushes[0] || S.official.brushes[0];
+      S.brush.customId = first ? first.id : null;
     }
     resetBrushGhost();
     updateBrushLabel();
@@ -703,30 +865,38 @@
     renderBrushChips();
   }
 
-  function renderBrushChips() {
-    const box = $('#brushList');
-    if (!box) return;
-    box.innerHTML = '';
-    if (!S.customBrushes.length) {
-      const d = document.createElement('div');
-      d.className = 'hint';
-      d.textContent = '还没有自定义笔刷。';
-      box.appendChild(d);
-      return;
+  function brushChip(c, isOfficial) {
+    const chip = document.createElement('span');
+    chip.className = 'chip' + (c.id === S.brush.customId ? ' on' : '');
+    const label = document.createElement('span');
+    label.textContent = c.name + ' (' + c.offsets.length + ')';
+    chip.appendChild(label);
+    if (isOfficial) {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = '自带';
+      chip.appendChild(badge);
     }
-    for (const c of S.customBrushes) {
-      const chip = document.createElement('span');
-      chip.className = 'chip' + (c.id === S.brush.customId ? ' on' : '');
-      const label = document.createElement('span');
-      label.textContent = c.name + ' (' + c.offsets.length + ')';
-      chip.appendChild(label);
-      chip.addEventListener('click', () => {
-        S.brush.shape = 'custom';
-        S.brush.customId = c.id;
-        resetBrushGhost();
-        updateBrushLabel();
-        renderBrushDialog();
-      });
+    chip.addEventListener('click', () => {
+      S.brush.shape = 'custom';
+      S.brush.customId = c.id;
+      resetBrushGhost();
+      updateBrushLabel();
+      renderBrushDialog();
+    });
+
+    if (!isOfficial) {
+      if (isDevMode()) {
+        const star = document.createElement('span');
+        star.className = 'star';
+        star.textContent = '★';
+        star.title = '设为自带笔刷（开发模式）';
+        star.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          promoteBrush(c);
+        });
+        chip.appendChild(star);
+      }
       const del = document.createElement('span');
       del.className = 'x';
       del.textContent = '×';
@@ -734,14 +904,46 @@
       del.addEventListener('click', (ev) => {
         ev.stopPropagation();
         S.customBrushes = S.customBrushes.filter(x => x.id !== c.id);
-        if (S.brush.customId === c.id) S.brush.customId = S.customBrushes.length ? S.customBrushes[0].id : null;
+        if (S.brush.customId === c.id) {
+          const next = S.customBrushes[0] || S.official.brushes[0];
+          S.brush.customId = next ? next.id : null;
+        }
         persistCustomBrushes();
         resetBrushGhost();
         updateBrushLabel();
         renderBrushDialog();
       });
       chip.appendChild(del);
-      box.appendChild(chip);
+    }
+    return chip;
+  }
+
+  function renderBrushChips() {
+    const box = $('#brushList');
+    if (!box) return;
+    box.innerHTML = '';
+    const official = S.official.brushes;
+    const mine = S.customBrushes;
+    if (!official.length && !mine.length) {
+      const d = document.createElement('div');
+      d.className = 'hint';
+      d.textContent = '还没有自定义笔刷。';
+      box.appendChild(d);
+      return;
+    }
+    if (official.length) {
+      const h = document.createElement('div');
+      h.className = 'sub';
+      h.textContent = '自带笔刷';
+      box.appendChild(h);
+      for (const c of official) box.appendChild(brushChip(c, true));
+    }
+    if (mine.length) {
+      const h = document.createElement('div');
+      h.className = 'sub';
+      h.textContent = '我的笔刷';
+      box.appendChild(h);
+      for (const c of mine) box.appendChild(brushChip(c, false));
     }
   }
 
@@ -1906,11 +2108,13 @@
 
     loadTemplates();
     loadCustomBrushes();
+    loadOfficial();
     renderCategories();
     renderPalette();
     renderVariants();
     renderTemplates();
     updateBrushLabel();
+    updateDevUI();
     markDirtyUI();
     bindInput();
 
@@ -2068,6 +2272,8 @@
       };
       input.click();
     });
+    $('#btnExportOfficial').addEventListener('click', exportOfficialFile);
+    $('#btnClearStaging').addEventListener('click', clearOfficialStaging);
     $('#btnSelA').addEventListener('click', () => setCorner('a'));
     $('#btnSelB').addEventListener('click', () => setCorner('b'));
     $('#btnCopySel').addEventListener('click', copySelection);
@@ -2128,6 +2334,15 @@
       templatesToJSON,
       mergeTemplates,
       getTemplates() { return S.tpls; },
+      /* 自带内容 / 开发模式 */
+      isDevMode,
+      getOfficial() { return S.official; },
+      officialData,
+      officialFileText,
+      promoteTemplate,
+      promoteBrush,
+      exportOfficialFile,
+      clearOfficialStaging,
       /* 新功能调试接口 */
       setBrush(b) { Object.assign(S.brush, b); resetBrushGhost(); updateBrushLabel(); renderBrushDialog(); },
       getBrush() { return S.brush; },

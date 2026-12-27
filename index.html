@@ -141,6 +141,37 @@
   .tpl:hover .tdel { opacity: 1; }
   .tplEmpty { color: var(--dim); font-size: 12px; grid-column: 1 / -1; }
 
+  /* 自带内容 / 开发模式 */
+  .tplGroup {
+    grid-column: 1 / -1; font-size: 11px; color: var(--dim);
+    margin: 4px 0 2px; letter-spacing: .5px;
+  }
+  .tplGroup:first-child { margin-top: 0; }
+  .tpl .tbadge {
+    position: absolute; left: 4px; top: 4px; font-size: 10px; line-height: 1;
+    padding: 2px 5px; border-radius: 4px; background: rgba(16, 60, 40, .85);
+    color: #9fe3bf; border: 1px solid rgba(90, 196, 122, .45); pointer-events: none;
+  }
+  .tpl .tstar {
+    position: absolute; right: 2px; top: 2px; width: 16px; height: 16px;
+    border-radius: 4px; background: rgba(0,0,0,.55); color: #f0b45a;
+    font-size: 11px; line-height: 14px; text-align: center; opacity: 0;
+    border: none; padding: 0; cursor: pointer;
+  }
+  .tpl:hover .tstar { opacity: 1; }
+  .chip .star { color: #f0b45a; margin-left: 2px; }
+  .chip .badge { color: #9fe3bf; font-size: 10px; margin-left: 3px; }
+  .devTag {
+    font-size: 10px; padding: 1px 6px; border-radius: 20px;
+    background: #4a3a1c; color: #f0b45a; border: 1px solid #6a5426;
+  }
+  .devBadge {
+    font-size: 10px; padding: 1px 6px; border-radius: 20px;
+    background: #4a3a1c; color: #f0b45a; border: 1px solid #6a5426;
+    align-self: center;
+  }
+  #devSection code { font-family: Consolas, monospace; color: #a9c9ee; }
+
   #selInfo { font-size: 12px; color: var(--dim); line-height: 1.75; }
   #selInfo b { color: var(--accent2); font-weight: 500; }
 
@@ -248,6 +279,7 @@
   .card .cname { font-size: 12px; margin-top: 5px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .card .ccat { font-size: 11px; color: var(--dim); text-align: center; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .chips .sub { flex: 0 0 100%; font-size: 11px; color: var(--dim); margin-top: 2px; }
   .chip {
     display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
     border-radius: 20px; background: #1a2331; border: 1px solid #2b3a4f; font-size: 12px; cursor: pointer;
@@ -376,7 +408,7 @@
 <body>
 <div id="app">
   <header id="topbar">
-    <div class="brand"><b>Katirio</b><span>Minecraft 1.21 建筑编辑器</span></div>
+    <div class="brand"><b>Katirio</b><span>Minecraft 1.21 建筑编辑器</span><span id="devBadge" class="devBadge" hidden>开发版</span></div>
     <div class="group only-mobile">
       <button id="btnPanelLeft">☰ 方块</button>
       <button id="btnPanelRight">☰ 面板</button>
@@ -466,6 +498,18 @@
           <button id="btnTplExport" title="把整个模板库存成文件，换电脑/清缓存前备份">导出模板库</button>
           <button id="btnTplImport" title="从文件恢复模板库">导入模板库</button>
         </div>
+      </section>
+
+      <section id="devSection" hidden>
+        <h3>开发模式 <span class="devTag">本地</span></h3>
+        <div class="hint">
+          本地打开时出现：把做好的笔刷 / 模板点 ★ 加入「自带」，再导出 <code>official.js</code> 覆盖源码里的 <code>js/official.js</code>，最后运行 <code>发布.bat</code>。
+        </div>
+        <div class="btnrow">
+          <button id="btnExportOfficial">导出 official.js</button>
+          <button id="btnClearStaging">清空自带草稿</button>
+        </div>
+        <div id="devInfo" class="hint" style="margin-top:6px"></div>
       </section>
 
       <section>
@@ -602,6 +646,7 @@
 <script src="js/brush.js"></script>
 <script src="js/sharecode.js"></script>
 <script src="js/presets.js"></script>
+<script src="js/official.js"></script>
 <script src="js/gl.js"></script>
 <script src="js/app.js"></script>
 <dialog id="brushDlg">
