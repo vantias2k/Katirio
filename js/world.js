@@ -60,7 +60,12 @@
     intern(str) {
       let id = this.ids.get(str);
       if (id !== undefined) return id;
-      const parsed = parseState(str);
+      let parsed = parseState(str);
+      // 空气家族 / 结构空位 统一按空气处理（导入时不占方块、导出时自动跳过）
+      if (parsed.name === 'minecraft:cave_air' || parsed.name === 'minecraft:void_air' ||
+        parsed.name === 'minecraft:structure_void') {
+        parsed = { name: 'minecraft:air', props: {} };
+      }
       const canon = canonState(parsed.name, parsed.props);
       id = this.ids.get(canon);
       if (id !== undefined) return id;

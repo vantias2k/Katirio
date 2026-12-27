@@ -219,6 +219,25 @@
   #status b { color: #c8d6e6; font-weight: 500; }
   #stHint { margin-left: auto; color: #6c7a8c; }
 
+  /* 顶部建筑统计 */
+  #buildStats {
+    flex: 0 0 auto; padding: 3px 12px; background: #10161f; border-bottom: 1px solid var(--line);
+    color: #9fb2c8; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #buildStats b { color: #d6e4f4; font-weight: 600; }
+
+  /* 拖拽导入遮罩 */
+  #dropOverlay {
+    position: fixed; inset: 0; z-index: 90; display: none; align-items: center; justify-content: center;
+    background: rgba(8, 12, 18, .72); pointer-events: none;
+  }
+  #dropOverlay.show { display: flex; }
+  .dropBox {
+    padding: 28px 44px; border: 2px dashed #5b8cc4; border-radius: 14px;
+    background: rgba(20, 30, 44, .9); color: #d6e4f4; font-size: 16px; text-align: center;
+  }
+  .dropBox span { font-size: 12px; color: #8fa6c0; }
+
   dialog {
     background: var(--panel); color: var(--text); border: 1px solid var(--line);
     border-radius: 12px; padding: 0; width: min(720px, 92vw); max-height: 82vh;
@@ -445,6 +464,8 @@
     </div>
   </header>
 
+  <div id="buildStats" title="当前建筑统计">尺寸 — · 方块 0 · 种类 0 · 选区 —</div>
+
   <div id="main">
     <aside id="left">
       <div class="drawerBar only-mobile">
@@ -563,7 +584,10 @@
         <div class="btnrow col">
           <button data-export="litematic">.litematic — 投影模组</button>
           <button data-export="schem">.schem — WorldEdit</button>
+          <button data-export="schematic">.schematic — 旧版 WorldEdit</button>
           <button data-export="nbt">.nbt — 结构方块</button>
+          <button data-export="obj">.obj — 3D 模型（带顶点色）</button>
+          <button data-export="png">当前画面 .png</button>
           <button data-export="json">.json — 工程备份</button>
         </div>
       </section>
@@ -590,6 +614,9 @@
 
 <input type="file" id="fileInput" hidden>
 <input type="file" id="tplFileInput" hidden>
+<div id="dropOverlay">
+  <div class="dropBox">松手导入建筑<br><span>.litematic / .schem / .schematic / .nbt / .json</span></div>
+</div>
 
 <dialog id="helpDlg">
   <div class="dlgHead">
@@ -649,12 +676,14 @@
 <script src="js/blocks.js"></script>
 <script src="js/world.js"></script>
 <script src="js/mesh.js"></script>
+<script src="js/legacy.js"></script>
 <script src="js/schem.js"></script>
 <script src="js/templates.js"></script>
 <script src="js/brush.js"></script>
 <script src="js/sharecode.js"></script>
 <script src="js/presets.js"></script>
 <script src="js/official.js"></script>
+<script src="js/store.js"></script>
 <script src="js/gl.js"></script>
 <script src="js/app.js"></script>
 <dialog id="brushDlg">

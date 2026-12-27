@@ -1297,8 +1297,120 @@
     return S.world.extract(bounds.x0, bounds.y0, bounds.z0, bounds.x1, bounds.y1, bounds.z1);
   }
 
+  /* ---------------- 导出：OBJ / PNG ---------------- */
+  const OBJ_FACES = [
+    { n: [1, 0, 0], v: [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]], off: [1, 0, 0] },
+    { n: [-1, 0, 0], v: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], off: [-1, 0, 0] },
+    { n: [0, 1, 0], v: [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]], off: [0, 1, 0] },
+    { n: [0, -1, 0], v: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], off: [0, -1, 0] },
+    { n: [0, 0, 1], v: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], off: [0, 0, 1] },
+    { n: [0, 0, -1], v: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]], off: [0, 0, -1] }
+  ];
+
+  function hexRgb(hex) {
+    const h = String(hex || '').replace('#', '');
+    if (h.length < 6) return [0.6, 0.6, 0.6];
+    return [
+      parseInt(h.slice(0, 2), 16) / 255,
+      parseInt(h.slice(2, 4), 16) / 255,
+      parseInt(h.slice(4, 6), 16) / 255
+    ];
+  }
+
+  /** 把 region 导出成 OBJ 文本：外露面 + 顶点颜色（v 后三个数是 r g b） */
+  function buildOBJ(region) {
+    const { sx, sy, sz, palette, data } = region;
+    const airIdx = palette.indexOf('minecraft:air');
+    const colorCache = new Map();
+    const transpCache = new Map();
+    const colOf = (pi) => {
+      let c = colorCache.get(pi);
+      if (c) return c;
+      const def = Blocks.get((palette[pi] || '').split('[')[0]);
+      c = def && def.color ? hexRgb(def.color) : [0.6, 0.6, 0.6];
+      colorCache.set(pi, c);
+      return c;
+    };
+    const isTransp = (pi) => {
+      let t = transpCache.get(pi);
+      if (t !== undefined) return t;
+      const def = Blocks.get((palette[pi] || '').split('[')[0]);
+      t = !!(def && def.transparent);
+      transpCache.set(pi, t);
+      return t;
+    };
+    const get = (x, y, z) =>
+      (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) ? -1 : data[(y * sz + z) * sx + x];
+
+    const out = [
+      '# Katirio OBJ export',
+      '# 单位：格；顶点颜色写在 v 的 r g b（0-1）',
+      'o Katirio'
+    ];
+    for (const F of OBJ_FACES) out.push('vn ' + F.n.join(' '));
+
+    let vbase = 0, faces = 0;
+    for (let y = 0; y < sy; y++) {
+      for (let z = 0; z < sz; z++) {
+        for (let x = 0; x < sx; x++) {
+          const pi = data[(y * sz + z) * sx + x];
+          if (pi === airIdx || pi === undefined) continue;
+          const c = colOf(pi);
+          const cs = c[0].toFixed(3) + ' ' + c[1].toFixed(3) + ' ' + c[2].toFixed(3);
+          for (let f = 0; f < 6; f++) {
+            const F = OBJ_FACES[f];
+            const nb = get(x + F.off[0], y + F.off[1], z + F.off[2]);
+            if (nb !== -1 && nb !== airIdx) {
+              if (nb === pi) continue;
+              if (!isTransp(nb)) continue;
+            }
+            for (let k = 0; k < 4; k++) {
+              const p = F.v[k];
+              out.push('v ' + (x + p[0]) + ' ' + (y + p[1]) + ' ' + (z + p[2]) + ' ' + cs);
+            }
+            const ni = f + 1;
+            out.push('f ' + (vbase + 1) + '//' + ni + ' ' + (vbase + 2) + '//' + ni + ' ' +
+              (vbase + 3) + '//' + ni + ' ' + (vbase + 4) + '//' + ni);
+            vbase += 4;
+            faces++;
+          }
+        }
+      }
+    }
+    return { text: out.join('\n') + '\n', faces: faces };
+  }
+
+  /** 当前画面 PNG（只含 3D 视图，不含界面） */
+  function exportPNG(base) {
+    try {
+      const lr = S.mode === '2d' ? layerRange() : null;
+      renderer.render({
+        eye: S.cam.eye,
+        dir: camDir(),
+        up: cameraUp(),
+        fov: S.cam.fov,
+        ghostOffset: S.stamp ? S.stampBase : [0, 0, 0],
+        layerOn: !!lr,
+        layerRange: lr ? [lr.y0, lr.y1] : null
+      });
+      const url = canvas.toDataURL('image/png');
+      const bin = atob(url.split(',')[1]);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      download(bytes, base + '.png');
+      toast('已保存当前画面 PNG（' + canvas.width + '×' + canvas.height + '）');
+      return bytes.length;
+    } catch (e) {
+      console.error(e);
+      toast('PNG 导出失败：' + e.message);
+      return 0;
+    }
+  }
+
   async function doExport(kind) {
     const onlySel = $('#onlySel').checked;
+    const base = (S.projectName || 'building').replace(/[\\/:*?"<>|]/g, '_') + '-' + timestamp();
+    if (kind === 'png') { exportPNG(base); return; }
     if (onlySel && !selBounds()) { toast('勾选了「只导出选区」，但还没有选区'); return; }
     const region = currentRegion(onlySel);
     if (!region) { toast('这个世界还是空的，先搭点东西吧'); return; }
@@ -1308,8 +1420,14 @@
       description: '由Katirio生成',
       dataVersion: Schem.DATA_VERSION
     };
-    const base = (S.projectName || 'building').replace(/[\\/:*?"<>|]/g, '_') + '-' + timestamp();
     try {
+      if (kind === 'obj') {
+        if (region.sx * region.sy * region.sz > 4000000) toast('模型有点大，正在生成，请稍等…');
+        const obj = buildOBJ(region);
+        download(obj.text, base + '.obj', 'text/plain');
+        toast('已导出 .obj：' + obj.faces + ' 个面（带顶点颜色）');
+        return;
+      }
       if (kind === 'json') {
         const text = Schem.projectToJson(region, S.projectName);
         download(text, base + '.json', 'application/json');
@@ -1317,13 +1435,21 @@
         toast('已导出工程 .json');
         return;
       }
-      let bytes, ext, label;
+      let bytes, ext, label, note = '';
       if (kind === 'litematic') {
         bytes = await NBT.gzip(Schem.buildLitematic(region, meta));
         ext = '.litematic'; label = '投影模组文件';
       } else if (kind === 'schem') {
         bytes = await NBT.gzip(Schem.buildSchem(region, meta));
         ext = '.schem'; label = 'WorldEdit 原理图';
+      } else if (kind === 'schematic') {
+        const res = Schem.buildLegacySchematic(region, meta);
+        bytes = await NBT.gzip(res.bytes);
+        ext = '.schematic'; label = '旧版 WorldEdit 原理图';
+        if (res.skipped > 0) {
+          const names = Array.from(res.skippedNames.keys()).slice(0, 5).join('、');
+          note = '；旧格式不支持 ' + res.skipped + ' 个方块（' + names + (res.skippedNames.size > 5 ? ' 等' : '') + '），已跳过';
+        }
       } else if (kind === 'nbt') {
         if (region.sx > 48 || region.sy > 48 || region.sz > 48) {
           toast('结构方块最多 48×48×48，当前 ' + region.sx + '×' + region.sy + '×' + region.sz);
@@ -1332,7 +1458,7 @@
         ext = '.nbt'; label = '结构方块文件';
       }
       download(bytes, base + ext);
-      toast('已导出' + label + '：' + region.sx + '×' + region.sy + '×' + region.sz);
+      toast('已导出' + label + '：' + region.sx + '×' + region.sy + '×' + region.sz + note);
     } catch (e) {
       console.error(e);
       toast('导出失败：' + e.message);
@@ -1364,7 +1490,8 @@
       const cz = oz + region.z0 + region.sz / 2;
       const cy = oy + region.y0 + region.sy / 2;
       S.cam.eye = [cx + region.sx * 0.9 + 6, cy + region.sy * 0.8 + 6, cz + region.sz * 0.9 + 6];
-      toast('已导入：' + region.sx + '×' + region.sy + '×' + region.sz + '（' + (region.meta ? region.meta.format : '') + '）');
+      const skippedNote = region.meta && region.meta.skipped ? '，跳过 ' + region.meta.skipped + ' 个旧格式不支持的方块' : '';
+      toast('已导入：' + region.sx + '×' + region.sy + '×' + region.sz + '（' + (region.meta ? region.meta.format : '') + '）' + skippedNote);
     } catch (e) {
       console.error(e);
       toast('导入失败：' + e.message);
@@ -1659,6 +1786,31 @@
     updateHud();
   }
 
+  let statsCache = { sig: -1, blocks: 0, bounds: null, kinds: 0 };
+
+  /** 世界统计（按 signature 缓存）：方块数 / 范围 / 种类数 */
+  function worldStats() {
+    if (statsCache.sig === S.world.signature) return statsCache;
+    let blocks = 0;
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    const names = new Set();
+    S.world.forEach((x, y, z, id) => {
+      blocks++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+      const info = S.world.infoOf(id);
+      if (info) names.add(info.name);
+    });
+    statsCache = {
+      sig: S.world.signature,
+      blocks: blocks,
+      bounds: blocks ? { x0: x0, y0: y0, z0: z0, x1: x1, y1: y1, z1: z1 } : null,
+      kinds: names.size
+    };
+    return statsCache;
+  }
+
   function updateSelInfo() {
     const box = $('#selInfo');
     const b = selBounds();
@@ -1673,18 +1825,30 @@
         '体积 <b>' + n + '</b> 格';
     }
     const info = $('#exportInfo');
-    const bb = S.world.bounds();
-    if (!bb) info.textContent = '世界为空';
+    const st = worldStats();
+    if (!st.bounds) info.textContent = '世界为空';
     else {
-      info.textContent = '整体范围 ' + (bb.x1 - bb.x0 + 1) + ' × ' + (bb.y1 - bb.y0 + 1) + ' × ' + (bb.z1 - bb.z0 + 1) + '，共 ' + S.world.blockCount() + ' 个方块';
+      info.textContent = '整体范围 ' + (st.bounds.x1 - st.bounds.x0 + 1) + ' × ' + (st.bounds.y1 - st.bounds.y0 + 1) + ' × ' +
+        (st.bounds.z1 - st.bounds.z0 + 1) + '，共 ' + st.blocks + ' 个方块';
     }
   }
 
   function updateStatus() {
     const pos = S.hover ? S.hover.x + ', ' + S.hover.y + ', ' + S.hover.z : '—';
+    const st = worldStats();
     $('#stPos').textContent = '坐标 ' + pos;
-    $('#stBlock').textContent = '方块 ' + S.world.blockCount();
-    $('#stStats').textContent = (S.sel.a && S.sel.b) ? '选区 ' + (selBounds() ? (selBounds().x1 - selBounds().x0 + 1) + '×' + (selBounds().y1 - selBounds().y0 + 1) + '×' + (selBounds().z1 - selBounds().z0 + 1) : '') : '未选区';
+    $('#stBlock').textContent = '方块 ' + st.blocks;
+    const sb = (S.sel.a && S.sel.b) ? selBounds() : null;
+    const selText = sb ? '选区 ' + (sb.x1 - sb.x0 + 1) + '×' + (sb.y1 - sb.y0 + 1) + '×' + (sb.z1 - sb.z0 + 1) : '未选区';
+    $('#stStats').textContent = selText;
+    const bar = $('#buildStats');
+    if (bar) {
+      const bb = st.bounds;
+      const size = bb ? (bb.x1 - bb.x0 + 1) + '×' + (bb.y1 - bb.y0 + 1) + '×' + (bb.z1 - bb.z0 + 1) : '—';
+      const sel = sb ? (sb.x1 - sb.x0 + 1) + '×' + (sb.y1 - sb.y0 + 1) + '×' + (sb.z1 - sb.z0 + 1) : '—';
+      bar.innerHTML = '尺寸 <b>' + size + '</b> · 方块 <b>' + st.blocks + '</b> · 种类 <b>' + st.kinds +
+        '</b> · 选区 <b>' + sel + '</b>';
+    }
     const btnU = $('#btnUndo'), btnR = $('#btnRedo');
     if (btnU) btnU.disabled = S.undo.length === 0;
     if (btnR) btnR.disabled = S.redo.length === 0;
@@ -2196,10 +2360,18 @@
       const region = currentRegion(false);
       if (!region) return false;
       const json = Schem.projectToJson(region, S.projectName);
-      if (json.length > 6 * 1024 * 1024) return false;
-      localStorage.setItem(AUTOSAVE_KEY, json);
+      let ok = false;
+      // 主存档：IndexedDB（容量比 localStorage 大得多）
+      if (typeof MCStore !== 'undefined') {
+        MCStore.set('autosave', { json: json, name: S.projectName, ts: Date.now() }).catch(() => { });
+        ok = true;
+      }
+      // 兜底：体积不大的话同时写 localStorage（IndexedDB 不可用时还能恢复）
+      if (json.length <= 6 * 1024 * 1024) {
+        try { localStorage.setItem(AUTOSAVE_KEY, json); ok = true; } catch (e) { }
+      }
       S.savedSignature = S.world.signature;
-      return true;
+      return ok;
     } catch (e) { return false; }
   }
 
@@ -2233,27 +2405,76 @@
     renderer.resize();
     updateOverlay(true);
 
-    // 自动保存恢复提示
-    try {
-      const saved = localStorage.getItem(AUTOSAVE_KEY);
-      if (saved) {
-        $('#restoreBar').hidden = false;
-        $('#btnRestore').addEventListener('click', () => {
+    // 自动保存恢复提示：优先 IndexedDB，找不到再退回 localStorage
+    (async () => {
+      let record = null;
+      try {
+        if (typeof MCStore !== 'undefined') record = await MCStore.get('autosave');
+      } catch (e) { }
+      if (!record || !record.json) {
+        try {
+          const saved = localStorage.getItem(AUTOSAVE_KEY);
+          if (saved) record = { json: saved };
+        } catch (e) { }
+      }
+      if (!record || !record.json) return;
+      const bar = $('#restoreBar');
+      if (!bar) return;
+      bar.hidden = false;
+      const btnRestore = $('#btnRestore');
+      if (btnRestore) {
+        btnRestore.onclick = () => {
           try {
-            const region = Schem.fromJson(JSON.parse(localStorage.getItem(AUTOSAVE_KEY)));
+            const obj = JSON.parse(record.json);
+            const region = Schem.fromJson(obj);
             S.world.apply(region, 0, 0, 0);
-            S.projectName = (JSON.parse(localStorage.getItem(AUTOSAVE_KEY)).name) || '未命名建筑';
-            $('#restoreBar').hidden = true;
+            S.projectName = obj.name || '未命名建筑';
+            bar.hidden = true;
             markDirtyUI();
             toast('已恢复上次编辑的内容');
           } catch (e) { toast('恢复失败：' + e.message); }
-        });
-        $('#btnDropRestore').addEventListener('click', () => {
-          $('#restoreBar').hidden = true;
-          localStorage.removeItem(AUTOSAVE_KEY);
-        });
+        };
       }
-    } catch (e) { /* ignore */ }
+      const btnDrop = $('#btnDropRestore');
+      if (btnDrop) {
+        btnDrop.onclick = () => {
+          bar.hidden = true;
+          if (typeof MCStore !== 'undefined') MCStore.del('autosave').catch(() => { });
+          try { localStorage.removeItem(AUTOSAVE_KEY); } catch (e) { }
+        };
+      }
+    })();
+
+    // 拖拽导入文件
+    const dropOv = $('#dropOverlay');
+    let dragDepth = 0;
+    const hasFiles = (e) => !!(e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0);
+    window.addEventListener('dragenter', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      if (dropOv) dropOv.classList.add('show');
+    });
+    window.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    });
+    window.addEventListener('dragleave', (e) => {
+      if (!hasFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0 && dropOv) dropOv.classList.remove('show');
+    });
+    window.addEventListener('drop', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      if (dropOv) dropOv.classList.remove('show');
+      const files = Array.from(e.dataTransfer.files || []);
+      (async () => {
+        for (const f of files) await importFile(f);
+      })();
+    });
 
     // 按钮绑定
     function newProject() {
@@ -2273,7 +2494,7 @@
     }
     function pickImportFile() {
       const input = $('#fileInput');
-      input.accept = '.litematic,.schem,.nbt,.json';
+      input.accept = '.litematic,.schem,.schematic,.nbt,.json';
       input.onchange = () => {
         if (input.files[0]) importFile(input.files[0]);
         input.value = '';
@@ -2449,6 +2670,9 @@
       openProject,
       resetWorld,
       writeAutosave,
+      worldStats,
+      buildOBJ,
+      exportPNG,
       templatesToJSON,
       mergeTemplates,
       getTemplates() { return S.tpls; },

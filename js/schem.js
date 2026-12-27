@@ -264,6 +264,110 @@
     return NBT.serialize(root, '');
   }
 
+  /* ---------------- 旧版 .schematic（数字 ID） ---------------- */
+  function readLegacySchematic(root) {
+    const W = (root.Width && root.Width.v) | 0;
+    const H = (root.Height && root.Height.v) | 0;
+    const L = (root.Length && root.Length.v) | 0;
+    const blocks = root.Blocks && root.Blocks.v;
+    if (!W || !H || !L || !blocks) throw new Error('旧版 schematic 缺少尺寸或方块数据');
+    const dataArr = root.Data && root.Data.v;
+    const add = root.AddBlocks && root.AddBlocks.v;            // 高位 4 位（高半字节）
+    const addShort = root.Add && root.Add.v;                   // 新一点的 WorldEdit 用 short
+    const n = W * H * L;
+    const palette = ['minecraft:air'];
+    const pmap = new Map([['minecraft:air', 0]]);
+    const out = new Int32Array(n);
+    let skipped = 0;
+
+    for (let i = 0; i < n; i++) {
+      let id = blocks[i] || 0;
+      if (addShort) id |= ((addShort[i] & 0x0f) << 8);
+      else if (add) {
+        const b = add[i >> 1] || 0;
+        id |= (((i & 1) ? (b & 0x0f) : (b >> 4)) & 0x0f) << 8;
+      }
+      if (id === 0) continue;
+      const meta = dataArr ? (dataArr[i] & 15) : 0;
+      const s = global.LegacySchem.idToState(id, meta);
+      if (!s) { skipped++; continue; }
+      let pi = pmap.get(s);
+      if (pi === undefined) {
+        pi = palette.length;
+        palette.push(s);
+        pmap.set(s, pi);
+      }
+      out[i] = pi;
+    }
+
+    // 旧格式把门的朝向放在下半格，上半格只有「上半 / 铰链」信息；
+    // 这里给上半格补上和下半格一致的朝向，免得整扇门反了
+    for (let y = 1; y < H; y++) {
+      for (let z = 0; z < L; z++) {
+        for (let x = 0; x < W; x++) {
+          const i = (y * L + z) * W + x;
+          if (!out[i]) continue;
+          const s = palette[out[i]];
+          if (!/_door\[/.test(s) || s.indexOf('half=upper') < 0) continue;
+          const below = out[(y - 1) * L * W + z * W + x];
+          if (!below) continue;
+          const sb = palette[below];
+          const m = /^minecraft:(\w+_door)\[facing=(\w+),/.exec(sb);
+          if (m && s.indexOf('minecraft:' + m[1]) === 0) {
+            palette[out[i]] = s.replace(/facing=\w+/, 'facing=' + m[2]);
+          }
+        }
+      }
+    }
+
+    return {
+      x0: 0, y0: 0, z0: 0, sx: W, sy: H, sz: L, palette, data: out,
+      meta: { name: '', author: '', description: '', format: 'schematic（旧版）', skipped: skipped }
+    };
+  }
+
+  /** 导出旧版 .schematic，返回 { bytes, skipped, skippedNames } */
+  function buildLegacySchematic(regionIn, meta) {
+    const region = normalizeRegion(regionIn);
+    const W = region.sx, H = region.sy, L = region.sz;
+    const n = W * H * L;
+    const blocks = new Uint8Array(n);
+    const data = new Uint8Array(n);
+    const skippedNames = new Map();
+    let skipped = 0;
+
+    for (let i = 0; i < n; i++) {
+      const pi = region.data[i];
+      if (pi === 0) continue;
+      const state = region.palette[pi];
+      const m = global.LegacySchem.stateToId(state);
+      if (!m) {
+        skipped++;
+        const nm = state.split('[')[0].replace('minecraft:', '');
+        skippedNames.set(nm, (skippedNames.get(nm) || 0) + 1);
+        continue;
+      }
+      blocks[i] = m[0] & 0xff;
+      data[i] = m[1] & 0x0f;
+    }
+
+    const root = NBT.compound({
+      Height: NBT.short(H),
+      Length: NBT.short(L),
+      Width: NBT.short(W),
+      Materials: NBT.str('Alpha'),
+      Entities: NBT.listOf(T.COMPOUND, []),
+      TileEntities: NBT.listOf(T.COMPOUND, []),
+      Blocks: NBT.bytes(blocks),
+      Data: NBT.bytes(data)
+    });
+    return {
+      bytes: NBT.serialize(root, 'Schematic'),
+      skipped: skipped,
+      skippedNames: skippedNames
+    };
+  }
+
   /* ---------------- 读取 ---------------- */
   function emptyPaletteFirst(palette) {
     const idx = palette.indexOf('minecraft:air');
@@ -444,6 +548,9 @@
     const root = parsed.tag.v;
 
     if (root.Regions) return readLitematic(root);
+    if (root.Blocks && root.Blocks.t === T.BYTE_ARRAY && (root.Width || root.width)) {
+      return readLegacySchematic(root);
+    }
     if (root.Blocks) return readSchem(root);
     if (root.Palette || root.BlockData) return readSchem(root);
     if (root.palette && root.blocks) return readStructure(root);
@@ -515,6 +622,8 @@
     buildLitematic,
     buildSchem,
     buildStructure,
+    buildLegacySchematic,
+    readLegacySchematic,
     parseAny,
     projectToJson,
     fromJson,

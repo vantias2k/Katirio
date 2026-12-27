@@ -16,7 +16,9 @@
 | 离线使用 | 下载 `Katirio-离线版.zip` 解压，双击 `index.html`（或 `启动.bat`） |
 | 浏览器要求 | Chrome / Edge 90+，或 Safari 16.4+（需要 WebGL2 + gzip） |
 
-界面分三栏：左边方块库，中间 3D 视图，右边模板 / 选区 / 导出。
+界面分三栏：左边方块库，中间 3D 视图，右边模板 / 选区 / 导出。顶部一条统计栏显示当前建筑尺寸、方块数、方块种类数和选区尺寸。
+
+草稿会自动存进浏览器的 **IndexedDB**（每 10 秒检查一次），刷新或关掉网页再打开会提示恢复；浏览器不支持 IndexedDB 时自动回退到 localStorage。
 
 ---
 
@@ -155,14 +157,19 @@
 
 ## 八、导入已有建筑
 
-点「导入建筑」，支持：
+点「导入建筑」选文件，或者直接把文件**拖进网页**，支持：
 
 - `.litematic`（投影模组存档）
 - `.schem`（WorldEdit / Sponge 原理图 v2、v3）
+- `.schematic`（旧版 WorldEdit / MCEdit 原理图，数字 ID 格式）
 - `.nbt`（结构方块文件）
 - `.json`（本工具的工程文件 / 模板库）
 
 导入的内容会自动摆在现有建筑旁边（不会重叠），视角也会跳过去。
+空气（含 `cave_air` / `void_air`）和结构空位 `structure_void` 会自动跳过。
+
+> **旧版 `.schematic` 的局限**：它用 1.13 以前的数字 ID 表示方块。石头、木头、羊毛、玻璃、石材、台阶楼梯、门等常见建筑方块都能读能写；
+> 深板岩、樱花木、凝灰岩这类现代方块旧格式没有对应，**导入时跳过、导出时也跳过**，界面会告诉你跳了多少个。
 
 ---
 
@@ -172,10 +179,13 @@
 |---|---|---|
 | **.litematic — 投影模组** | `.litematic` | **推荐**。放进 `.minecraft/schematics/`，游戏里 `M` → 加载原理图 → 放置投影；有权限时还能用 Litematica 的「粘贴」一次性贴进地图 |
 | .schem — WorldEdit | `.schem` | 装了 WorldEdit / FAWE 的服里，`//schem load 文件名` → `//paste` |
+| .schematic — 旧版 WorldEdit | `.schematic` | 旧版本 WorldEdit / MCEdit 用的格式。现代方块会被跳过，界面会报告数量 |
 | .nbt — 结构方块 | `.nbt` | 纯原版：`/place structure 文件名` 或结构方块加载（边长上限 48） |
+| .obj — 3D 模型 | `.obj` | 带顶点颜色的方块模型（外露面 + 法线），可导入 Blender 等 3D 软件；没有 MC 材质贴图 |
+| 当前画面 .png | `.png` | 把当前 3D 视图截成图片（不含界面按钮） |
 | .json — 工程备份 | `.json` | 自己的工程存档，可再次打开继续编辑（会保留原始坐标） |
 
-导出默认是整个工程；勾选「只导出选区」可以只导出选中的那一块。
+导出默认是整个工程；勾选「只导出选区」可以只导出选中的那一块（PNG 不受此限制）。
 
 **投影模组用法**（单人）：
 
@@ -230,7 +240,9 @@
 │  ├─ world.js         16³ 分块稀疏体素世界
 │  ├─ mesh.js          体素 → 三角网格（含 AO、朝向旋转）
 │  ├─ gl.js            WebGL2 渲染器（含分层裁剪）
-│  ├─ schem.js         .litematic / .schem / .nbt 编解码
+│  ├─ legacy.js        旧版 .schematic 的数字 ID 映射
+│  ├─ schem.js         .litematic / .schem / .schematic / .nbt 编解码
+│  ├─ store.js         IndexedDB 键值存储（自动保存草稿）
 │  ├─ templates.js     模板旋转、镜像、缩略图、本地库
 │  ├─ brush.js         笔刷形状：方块/球形/圆柱/不规则/自定义
 │  ├─ sharecode.js     分享码编解码（二进制 + gzip + base64url）
