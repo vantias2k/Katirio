@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -313,6 +313,9 @@
   #editDlg [data-edit-pane][hidden] { display: none; }
   #editDlg .field { margin-top: 8px; }
   #editDlg input[type="range"] { width: 100%; }
+  #packDlg .dlgBody { max-height: 60vh; overflow: auto; }
+  #packDlg code { color: #a9c9ee; font-family: Consolas, monospace; }
+  #packDlg .chip { cursor: default; }
   .chip {
     display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
     border-radius: 20px; background: #1a2331; border: 1px solid #2b3a4f; font-size: 12px; cursor: pointer;
@@ -635,6 +638,9 @@
           <button id="btnTexUpload" title="按方块名匹配的 PNG：stone.png、oak_planks.png…">上传材质</button>
           <button id="btnTexReset" title="删除上传的材质，恢复程序化纹理">恢复程序化</button>
         </div>
+        <div class="btnrow">
+          <button id="btnPackImport" title="本地解析 .zip 材质包或 .jar 模组：读取 blockstates / models / textures，注册模组方块">材质包 / 模组 JAR…</button>
+        </div>
         <div id="texInfo" class="hint"></div>
       </section>
 
@@ -676,6 +682,7 @@
 <input type="file" id="fileInput" hidden>
 <input type="file" id="tplFileInput" hidden>
 <input type="file" id="texFileInput" hidden accept="image/*" multiple>
+<input type="file" id="packFileInput" hidden accept=".zip,.jar">
 <div id="dropOverlay">
   <div class="dropBox">松手导入建筑<br><span>.litematic / .schem / .schematic / .nbt / .json</span></div>
 </div>
@@ -747,6 +754,8 @@
 <script src="js/official.js"></script>
 <script src="js/store.js"></script>
 <script src="js/textures.js"></script>
+<script src="js/zip.js"></script>
+<script src="js/resourcepack.js"></script>
 <script src="js/gl.js"></script>
 <script src="js/app.js"></script>
 <dialog id="brushDlg">
@@ -923,6 +932,24 @@
   </div>
 </dialog>
 <datalist id="editBlockList"></datalist>
+
+<dialog id="packDlg">
+  <div class="dlgHead">
+    <span>材质包 / 模组 JAR</span>
+    <button id="btnClosePack" class="ghost">关闭</button>
+  </div>
+  <div class="dlgBody">
+    <div class="hint">
+      在本地解析 .zip 材质包 或 .jar 模组文件（不会上传）。会读取
+      <code>blockstates / models / textures</code>，把模组方块注册到左侧「模组」分类；
+      缺模型 / 缺纹理的方块显示紫色黄色占位块。
+    </div>
+    <div class="btnrow"><button id="btnPackPick" class="primary">选择 ZIP / JAR…</button></div>
+    <div id="packInfo" class="hint" style="margin-top:8px">还没有导入</div>
+    <div id="packBlocks" class="chips"></div>
+    <div id="packMissing" class="hint" style="color:#f0b45a"></div>
+  </div>
+</dialog>
 
 <dialog id="frameDlg" class="wide">  <div class="dlgHead">
     <span>建筑框架</span>

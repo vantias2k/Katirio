@@ -225,10 +225,21 @@
 
       // 纹理层（高画质模式用；没加载 textures.js 时保持 -1 = 纯色）
       let layer = -1, topLayer = -1;
-      const tex = global.MCTextures;
-      if (tex && info) {
-        layer = tex.layerFor(info.name, false);
-        topLayer = tex.layerFor(info.name, true);
+      if (def && def.layer != null) {
+        layer = def.layer;
+        topLayer = def.topLayer != null ? def.topLayer : def.layer;
+      } else {
+        const tex = global.MCTextures;
+        if (tex && info) {
+          layer = tex.layerFor(info.name, false);
+          topLayer = tex.layerFor(info.name, true);
+        }
+      }
+
+      /* 材质包 / 模组的自定义模型（elements 盒体） */
+      if (def && def.model && def.model.boxes && def.model.boxes.length) {
+        emitModelBoxes(buf, x, y, z, def.model, col);
+        return;
       }
 
       /* 交叠植物：两面交叉的贴片 */
@@ -315,6 +326,45 @@
       return false;
     }
     return axis === 1 && s > 0;
+  }
+
+  /* 自定义模型（材质包 / 模组 elements 盒体） */
+  const MODEL_DIRS = [
+    { key: 'west', axis: 0, sign: -1 },
+    { key: 'east', axis: 0, sign: 1 },
+    { key: 'down', axis: 1, sign: -1 },
+    { key: 'up', axis: 1, sign: 1 },
+    { key: 'north', axis: 2, sign: -1 },
+    { key: 'south', axis: 2, sign: 1 }
+  ];
+
+  function emitModelBoxes(buf, x, y, z, model, col) {
+    for (const box of model.boxes) {
+      const b = [box.from[0], box.from[1], box.from[2], box.to[0], box.to[1], box.to[2]];
+      for (const tpl of MODEL_DIRS) {
+        const f = box.faces && box.faces[tpl.key];
+        if (!f) continue;
+        const corners = faceCorners(tpl.axis, tpl.sign, b);
+        const nx = tpl.axis === 0 ? tpl.sign : 0;
+        const ny = tpl.axis === 1 ? tpl.sign : 0;
+        const nz = tpl.axis === 2 ? tpl.sign : 0;
+        const uv = f.uv || [0, 0, 16, 16];
+        const rot = ((f.rot || 0) % 360 + 360) % 360;
+        const order = [0, 1, 2, 0, 2, 3];
+        for (const oi of order) {
+          const p = corners[oi];
+          const fuv = faceUV(tpl.axis, b, p);
+          let fu = fuv[0], fv = fuv[1];
+          if (rot === 90) { const t = fu; fu = fv; fv = 1 - t; }
+          else if (rot === 180) { fu = 1 - fu; fv = 1 - fv; }
+          else if (rot === 270) { const t = fu; fu = 1 - fv; fv = t; }
+          const u = (uv[0] + fu * (uv[2] - uv[0])) / 16;
+          const v = (uv[3] - fv * (uv[3] - uv[1])) / 16;
+          buf.vertex(x + p[0], y + p[1], z + p[2], nx, ny, nz,
+            col[0], col[1], col[2], 1, y, u, v, f.layer === undefined ? -1 : f.layer);
+        }
+      }
+    }
   }
 
   function emitCross(buf, x, y, z, col, layer) {

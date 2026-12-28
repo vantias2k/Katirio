@@ -2,6 +2,7 @@
  * textures.js — 高画质模式的像素纹理
  *   · 每个方块 16×16 程序化纹理（按方块类型生成：木板纹、原木纹、砖缝…）
  *   · 用户可以上传 PNG 覆盖某个方块的纹理（按方块名匹配，如 stone.png）
+ *   · 材质包 / 模组 JAR 解析出来的纹理会用 addLayer 追加到图集末尾
  *   · 所有纹理拼成一张图集（atlas），按 layer 编号在着色器里采样
  * ================================================================ */
 (function (global) {
@@ -11,6 +12,8 @@
   let grid = 1;
   let atlasSize = TILE;
   let atlasData = null;
+  let builtinCount = 0;
+  const extraPixels = [];        // 追加层（材质包 / 模组）
   const layers = new Map();      // short -> layer
   const topLayers = new Map();   // short -> top layer（有顶面异色的方块）
   const layerDefs = [];          // layer -> { def, top }
@@ -53,7 +56,6 @@
         let r = base[0], g = base[1], b = base[2], a = 255;
         const n1 = rand() * 2 - 1;
         if (isGlass) {
-          // 半透明玻璃：亮边 + 斜向高光
           a = 96;
           if (x === 0 || y === 0 || x === TILE - 1 || y === TILE - 1) {
             r = Math.min(255, r + 34); g = Math.min(255, g + 34); b = Math.min(255, b + 34); a = 150;
@@ -104,6 +106,8 @@
     const list = (global.Blocks && global.Blocks.list) || [];
     let n = 0;
     for (const d of list) {
+      // 材质包/模组方块自带 layer，不走这里
+      if (d.layer != null) continue;
       if (!layers.has(d.short)) {
         layers.set(d.short, n);
         layerDefs[n] = { def: d, top: false };
@@ -115,17 +119,11 @@
         n++;
       }
     }
-    grid = Math.max(1, Math.ceil(Math.sqrt(Math.max(1, n))));
-    atlasSize = grid * TILE;
     return n;
   }
 
-  function paintLayer(i) {
-    const ld = layerDefs[i];
-    if (!ld) return;
-    const key = ld.def.short + (ld.top ? ':top' : '');
-    const px = overrides.get(key) || makeTile(ld.def, ld.top);
-    const col = i % grid, row = (i / grid) | 0;
+  function paintPixels(index, px) {
+    const col = index % grid, row = (index / grid) | 0;
     const ox = col * TILE, oy = row * TILE;
     for (let y = 0; y < TILE; y++) {
       const src = y * TILE * 4;
@@ -134,11 +132,40 @@
     }
   }
 
+  function paintBuiltin(i) {
+    const ld = layerDefs[i];
+    if (!ld) return;
+    const key = ld.def.short + (ld.top ? ':top' : '');
+    paintPixels(i, overrides.get(key) || makeTile(ld.def, ld.top));
+  }
+
   function ensure() {
     if (atlasData) return;
     const n = buildLayers();
+    builtinCount = n;
+    grid = Math.max(1, Math.ceil(Math.sqrt(Math.max(1, n + extraPixels.length))));
+    atlasSize = grid * TILE;
     atlasData = new Uint8Array(atlasSize * atlasSize * 4);
-    for (let i = 0; i < n; i++) paintLayer(i);
+    for (let i = 0; i < builtinCount; i++) paintBuiltin(i);
+    for (let j = 0; j < extraPixels.length; j++) paintPixels(builtinCount + j, extraPixels[j]);
+  }
+
+  /** 追加一层纹理（材质包 / 模组），返回层号；层号只增不变 */
+  function addLayer(px) {
+    ensure();
+    extraPixels.push(px);
+    const total = builtinCount + extraPixels.length;
+    const g = Math.max(1, Math.ceil(Math.sqrt(total)));
+    if (g !== grid) {
+      grid = g;
+      atlasSize = grid * TILE;
+      atlasData = new Uint8Array(atlasSize * atlasSize * 4);
+      for (let i = 0; i < builtinCount; i++) paintBuiltin(i);
+      for (let j = 0; j < extraPixels.length; j++) paintPixels(builtinCount + j, extraPixels[j]);
+    } else {
+      paintPixels(total - 1, px);
+    }
+    return total - 1;
   }
 
   /** 方块（完整名或短名）对应的纹理层；isTop 取顶面纹理（没有就同侧面） */
@@ -175,29 +202,32 @@
     let idx;
     if (key.endsWith(':top')) idx = topLayers.get(key.slice(0, -4));
     else idx = layers.get(key);
-    if (idx !== undefined) paintLayer(idx);
+    if (idx !== undefined) paintBuiltin(idx);
     return idx !== undefined;
   }
 
   function hasOverride(key) { return overrides.has(key); }
   function overrideCount() { return overrides.size; }
 
-  /** 清掉所有上传的材质，重绘成程序化纹理 */
+  /** 清掉所有上传的材质，重绘成程序化纹理（追加层不动） */
   function clearOverrides() {
     ensure();
     overrides.clear();
-    for (let i = 0; i < layerDefs.length; i++) paintLayer(i);
+    for (let i = 0; i < builtinCount; i++) paintBuiltin(i);
   }
 
   const MCTextures = {
     TILE,
     ensure,
+    addLayer,
     layerFor,
     resolveKey,
     setPixels,
     clearOverrides,
     hasOverride,
     overrideCount,
+    builtinLayers() { ensure(); return builtinCount; },
+    totalLayers() { ensure(); return builtinCount + extraPixels.length; },
     atlas() {
       ensure();
       return { size: TILE, grid: grid, width: atlasSize, height: atlasSize, data: atlasData };

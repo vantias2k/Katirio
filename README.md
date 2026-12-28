@@ -270,6 +270,8 @@
 │  ├─ schem.js         .litematic / .schem / .schematic / .nbt 编解码
 │  ├─ store.js         IndexedDB 键值存储（自动保存草稿）
 │  ├─ textures.js      高画质模式的 16×16 程序化纹理 + 上传材质
+│  ├─ zip.js           极简 ZIP 读取（stored / deflate）
+│  ├─ resourcepack.js  材质包 / 模组 JAR 解析：blockstates / models / textures
 │  ├─ templates.js     模板旋转、镜像、缩略图、本地库
 │  ├─ brush.js         笔刷形状：方块/球形/圆柱/不规则/自定义
 │  ├─ sharecode.js     分享码编解码（二进制 + gzip + base64url）
@@ -376,3 +378,35 @@ msedge ... "file:///<项目路径>/_test.html?phase=2" # 阶段二：3 组（重
 - ☑ **仅填补空位**：粘贴时保留原有方块（和模板栏那个开关是同一个）
 - **旋转 90°** 按钮；**镜像 X / Y / Z** 按钮（Y = 上下翻转，半砖/楼梯/门的上下半会互换）
 
+
+---
+
+## 十五、材质包 / 模组 JAR 本地解析
+
+右侧「显示」→ **材质包 / 模组 JAR…**，选 `.zip` 材质包或 `.jar` 模组（**在浏览器本地解析，不会上传**）。
+解压用的是内置的 `js/zip.js`（极简 ZIP 读取，支持 stored / deflate，零依赖，没有引入 JSZip）。
+
+### 能解析什么
+
+- `assets/<modid>/blockstates/*.json`（variants / multipart 取第一个模型）
+- `assets/<modid>/models/block/*.json`（沿 `parent` 链合并；内置了 `minecraft:block/cube_all`、`cube_column`、`cube_bottom_top`、`stairs`、`slab`、`fence`、`fence_gate`、`trapdoor`、`door`、`pane`、`bars`、`wall`、`carpet`、`cross` 等原版 parent 模板）
+- `assets/<modid>/textures/**/*.png`（缩成 16×16 追加进纹理图集）
+- 材质包里的 `assets/minecraft/textures/block/*.png` 会按文件名覆盖对应方块的纹理（`stone.png`、`oak_planks.png`、`grass_block_top.png`）。
+
+### 支持程度
+
+| 方块 | 处理 |
+|---|---|
+| 普通方块 | cube，取 `#all` / `#side` 纹理 |
+| 楼梯 / 台阶 | 用内置楼梯 / 台阶形状 + 纹理（内 / 外转角预览简化） |
+| 透明方块 | 纹理里透明像素较多时进入半透明通道（玻璃、树叶等） |
+| 十字植物 | `cross` / `crop` 类模型 → 十字贴片 |
+| 自定义模型（如 `farmersdelight:cooking_pot`） | 解析 `elements` 盒体，按每个面的 `uv` / `texture` 出网格（**忽略** element 的 `rotation`） |
+| 缺模型 / 缺纹理 | 紫黄格子占位块，对话框里列出缺失方块的命名空间 ID |
+
+### 注册之后
+
+- 新方块出现在左侧 **「模组」** 分类里，也能按**命名空间 ID** 搜索（`farmersdelight`、`cooking_pot`、`farmersdelight:cooking_pot` 都行）
+- 可以正常放置、用笔刷、存模板、导出 `.litematic` 等（用标准方块状态字符串）
+- 放出来要选「高画质」显示模式才有纹理（导入后会自动切）
+- **只在本页有效**：刷新后要重新导入（不落盘）

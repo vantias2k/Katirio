@@ -9,10 +9,32 @@
 (function (global) {
   'use strict';
 
-  const CATS = ['全部', '石材', '木材', '砖瓦', '玻璃', '羊毛', '混凝土', '自然', '金属', '装饰', '植物'];
+  const CATS = ['全部', '石材', '木材', '砖瓦', '玻璃', '羊毛', '混凝土', '自然', '金属', '装饰', '植物', '模组'];
 
   const list = [];
   const byId = new Map();
+
+  /** 注册材质包 / 模组 JAR 里解析出来的方块（id 用完整命名空间形式，如 farmersdelight:cooking_pot） */
+  function addExternal(def) {
+    if (!def || !def.id) return null;
+    if (byId.has(def.id)) return byId.get(def.id);
+    const e = Object.assign({
+      id: def.id,
+      short: def.id,
+      name: def.id.replace(/^.*:/, ''),
+      color: '#b040e0',
+      cat: '模组',
+      shape: 'cube',
+      props: null,
+      top: null,
+      transparent: false,
+      alpha: 1
+    }, def);
+    list.push(e);
+    byId.set(e.id, e);
+    byId.set(e.short, e);
+    return e;
+  }
 
   function add(short, name, color, opt) {
     const o = opt || {};
@@ -333,6 +355,7 @@
     list,
     get(idOrShort) { return byId.get(idOrShort) || null; },
     defaultProps,
+    add: addExternal,
     /** 规范化：把 short id 补全为带命名空间的形式 */
     fullId(id) { return id.indexOf(':') >= 0 ? id : 'minecraft:' + id; }
   };

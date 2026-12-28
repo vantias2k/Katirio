@@ -2042,7 +2042,8 @@
     const frag = document.createDocumentFragment();
     for (const e of Blocks.list) {
       if (currentCat !== '全部' && e.cat !== currentCat) continue;
-      if (q && e.name.toLowerCase().indexOf(q) < 0 && e.short.indexOf(q) < 0) continue;
+      if (q && e.name.toLowerCase().indexOf(q) < 0 && e.short.toLowerCase().indexOf(q) < 0 &&
+        e.id.toLowerCase().indexOf(q) < 0) continue;
       const el = document.createElement('div');
       el.className = 'blk';
       if (S.active === e) el.classList.add('on');
@@ -3098,6 +3099,69 @@
     });
   }
 
+  /* ---------------- 材质包 / 模组 JAR ---------------- */
+  async function importPackFile(file) {
+    const info = $('#packInfo');
+    const chips = $('#packBlocks');
+    const miss = $('#packMissing');
+    if (chips) chips.innerHTML = '';
+    if (miss) miss.textContent = '';
+    if (info) info.textContent = '正在解析 ' + file.name + ' …';
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const res = await MCResourcePack.apply(bytes, file.name, (msg) => {
+        if (info) info.textContent = msg;
+      });
+      renderCategories();
+      renderPalette();
+      renderVariants();
+      ensureTexture();
+      if (!S.display.high) setDisplayMode(true);
+      if (info) {
+        info.textContent = '已解析 ' + file.name + '：模组方块 ' + res.added.length + ' 个 · 原版材质覆盖 ' +
+          res.overridden + ' 张 · 模型 ' + res.models + ' 个 · 纹理 ' + res.textures + ' 张';
+      }
+      if (chips) {
+        for (const id of res.added.slice(0, 120)) {
+          const c = document.createElement('span');
+          c.className = 'chip';
+          c.textContent = id;
+          chips.appendChild(c);
+        }
+        if (res.added.length > 120) {
+          const c = document.createElement('span');
+          c.className = 'hint';
+          c.textContent = '…… 还有 ' + (res.added.length - 120) + ' 个';
+          chips.appendChild(c);
+        }
+      }
+      if (miss) {
+        miss.textContent = res.missing.length
+          ? '缺失模型 / 纹理（已用紫黄占位块）：' + res.missing.slice(0, 12).join('、') +
+            (res.missing.length > 12 ? ' 等 ' + res.missing.length + ' 个' : '')
+          : '';
+      }
+      toast('材质包解析完成：' + res.added.length + ' 个模组方块');
+      return res;
+    } catch (e) {
+      console.error(e);
+      if (info) info.textContent = '解析失败：' + e.message;
+      toast('材质包解析失败：' + e.message);
+      return null;
+    }
+  }
+
+  function bindPack() {
+    $('#btnPackImport').addEventListener('click', () => $('#packDlg').showModal());
+    $('#btnClosePack').addEventListener('click', () => $('#packDlg').close());
+    $('#btnPackPick').addEventListener('click', () => {
+      const input = $('#packFileInput');
+      input.value = '';
+      input.onchange = () => { if (input.files[0]) importPackFile(input.files[0]); };
+      input.click();
+    });
+  }
+
   /* ---------------- 启动 ---------------- */
   function init() {
     canvas = $('#view');
@@ -3129,6 +3193,7 @@
     bindInput();
     bindDisplay();
     bindEditDialog();
+    bindPack();
     renderEditTags();
     if (S.display.high) ensureTexture();
     loadSavedTextures();
@@ -3425,6 +3490,7 @@
       updateDisplayUI,
       getDisplay() { return S.display; },
       handleTextureFiles,
+      importPackFile,
       templatesToJSON,
       mergeTemplates,
       getTemplates() { return S.tpls; },
