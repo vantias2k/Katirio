@@ -27,6 +27,7 @@
     autoFacing: true,
     mode: 'build',              // build | select | 2d | view
     display: { high: false, wire: false, xray: false },   // 逻辑编辑 / 高画质 / 线框 / 半透明
+    edit: { fillSrc: [], replaceSrc: [], protect: [], protectOn: false },   // 编辑面板状态
     layer: { anchor: 'bottom', pos: 0, count: 1 },
     joystick: { active: false, x: 0, y: 0, mode: 'lr' },   // lr = 左右/前后，ud = 左右/上下
     brush: { shape: 'cube', size: 3, density: 0.5, hollow: false, customId: null },
@@ -456,33 +457,323 @@
     const props = activePropsForPlacement(def);
     const st = stateFor(def, props);
     startOp();
-    let n = 0;
+    let n = 0, skip = 0;
     for (let y = b.y0; y <= b.y1; y++) {
       for (let z = b.z0; z <= b.z1; z++) {
         for (let x = b.x0; x <= b.x1; x++) {
           if (!overwrite && S.world.get(x, y, z) !== 0) continue;
+          if (isProtectedBlockAt(x, y, z)) { skip++; continue; }
           if (setBlock(x, y, z, st)) n++;
         }
       }
     }
     endOp('填充');
-    toast('填充了 ' + n + ' 个方块');
+    toast('填充了 ' + n + ' 个方块' + (skip ? '，跳过 ' + skip + ' 个受保护方块' : ''));
   }
 
   function clearSelection() {
     const b = selBounds();
     if (!b) { toast('请先设置选区'); return; }
     startOp();
-    let n = 0;
+    let n = 0, skip = 0;
     for (let y = b.y0; y <= b.y1; y++) {
       for (let z = b.z0; z <= b.z1; z++) {
         for (let x = b.x0; x <= b.x1; x++) {
-          if (S.world.get(x, y, z) !== 0) { setBlock(x, y, z, null); n++; }
+          if (S.world.get(x, y, z) !== 0) {
+            if (isProtectedBlockAt(x, y, z)) { skip++; continue; }
+            setBlock(x, y, z, null); n++;
+          }
         }
       }
     }
     endOp('清空选区');
-    toast('清除了 ' + n + ' 个方块');
+    toast('清除了 ' + n + ' 个方块' + (skip ? '，跳过 ' + skip + ' 个受保护方块' : ''));
+  }
+
+  /* ---------------- 选区扩展 / 坐标输入 / 保护过滤器 ---------------- */
+  function clearSelPoints() {
+    S.sel = { a: null, b: null };
+    clampLayer();
+    updateModeUI();
+    markDirtyUI();
+    updateOverlay(true);
+    toast('已清空选区');
+  }
+
+  function applySelCoords() {
+    const g = (id) => {
+      const el = $('#' + id);
+      const v = el ? parseInt(el.value, 10) : NaN;
+      return Number.isFinite(v) ? v : null;
+    };
+    const a = [g('selAx'), g('selAy'), g('selAz')];
+    const b = [g('selBx'), g('selBy'), g('selBz')];
+    let changed = false;
+    if (a.every(v => v !== null)) { S.sel.a = a; changed = true; }
+    if (b.every(v => v !== null)) { S.sel.b = b; changed = true; }
+    if (!changed) { toast('坐标要 x / y / z 三个都填'); return; }
+    clampLayer();
+    updateModeUI();
+    markDirtyUI();
+    updateOverlay(true);
+    const bb = selBounds();
+    if (bb) toast('选区：' + (bb.x1 - bb.x0 + 1) + '×' + (bb.y1 - bb.y0 + 1) + '×' + (bb.z1 - bb.z0 + 1));
+  }
+
+  function expandSelection(n) {
+    const b = selBounds();
+    if (!b) { toast('请先设置选区'); return; }
+    n = Math.max(1, Math.min(64, n | 0));
+    S.sel.a = [b.x0 - n, b.y0 - n, b.z0 - n];
+    S.sel.b = [b.x1 + n, b.y1 + n, b.z1 + n];
+    clampLayer(); updateModeUI(); markDirtyUI(); updateOverlay(true);
+    toast('选区向外扩展 ' + n + ' 格');
+  }
+
+  function contractSelection(n) {
+    const b = selBounds();
+    if (!b) { toast('请先设置选区'); return; }
+    n = Math.max(1, Math.min(64, n | 0));
+    const nx0 = b.x0 + n, ny0 = b.y0 + n, nz0 = b.z0 + n;
+    const nx1 = b.x1 - n, ny1 = b.y1 - n, nz1 = b.z1 - n;
+    if (nx0 > nx1 || ny0 > ny1 || nz0 > nz1) { toast('选区太小，不能再收缩 ' + n + ' 格'); return; }
+    S.sel.a = [nx0, ny0, nz0];
+    S.sel.b = [nx1, ny1, nz1];
+    clampLayer(); updateModeUI(); markDirtyUI(); updateOverlay(true);
+    toast('选区向内收缩 ' + n + ' 格');
+  }
+
+  /* ---------------- 保护过滤器（所有批量操作都跳过受保护方块） ---------------- */
+  const PROTECT_KEY = 'mcb.protect.v1';
+
+  function loadProtect() {
+    try {
+      const o = JSON.parse(localStorage.getItem(PROTECT_KEY) || 'null');
+      if (o) {
+        S.edit.protect = Array.isArray(o.list) ? o.list : [];
+        S.edit.protectOn = !!o.on;
+      }
+    } catch (e) { }
+  }
+  function persistProtect() {
+    try { localStorage.setItem(PROTECT_KEY, JSON.stringify({ on: S.edit.protectOn, list: S.edit.protect })); } catch (e) { }
+    updateEditSelInfo();
+    markDirtyUI();
+  }
+  function isProtectedName(shortName) {
+    const e = S.edit;
+    if (!e || !e.protectOn || !e.protect.length) return false;
+    return e.protect.indexOf(shortName) >= 0;
+  }
+  function isProtectedBlockAt(x, y, z) {
+    const e = S.edit;
+    if (!e || !e.protectOn || !e.protect.length) return false;
+    const id = S.world.get(x, y, z);
+    if (!id) return e.protect.indexOf('air') >= 0;
+    const info = S.world.infoOf(id);
+    if (!info) return false;
+    return e.protect.indexOf(info.name.replace('minecraft:', '')) >= 0;
+  }
+
+  /* ---------------- 编辑面板：填充 / 替换 / 外壳 / 复制移动 ---------------- */
+  function resolveBlockInput(str) {
+    const s = String(str == null ? '' : str).trim();
+    if (!s) return null;
+    const low = s.toLowerCase();
+    if (low === 'air' || low === 'minecraft:air' || low === 'cave_air' || low === 'void_air' || low === '结构空位') {
+      return { short: 'air', id: 'minecraft:air', name: '空气' };
+    }
+    let d = Blocks.get(s);
+    if (d) return d;
+    d = Blocks.list.find(b => b.name === s || b.short === low || b.id === low || b.id === 'minecraft:' + low);
+    return d || null;
+  }
+
+  function editTargetState(def) {
+    return stateFor(def, Blocks.defaultProps(def));
+  }
+
+  function isExposedCell(x, y, z) {
+    for (const d of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      const id = S.world.get(x + d[0], y + d[1], z + d[2]);
+      if (id === 0) return true;
+      const info = S.world.infoOf(id);
+      if (info && info.def && info.def.transparent) return true;
+    }
+    return false;
+  }
+
+  function hasSolidNeighbor(x, y, z) {
+    for (const d of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      const id = S.world.get(x + d[0], y + d[1], z + d[2]);
+      if (id === 0) continue;
+      const info = S.world.infoOf(id);
+      if (info && info.def && info.def.transparent) continue;
+      return true;
+    }
+    return false;
+  }
+
+  function editFill() {
+    const b = selBounds();
+    if (!b) { toast('请先在选区里设置两个角'); return; }
+    const target = resolveBlockInput($('#fillBlock').value);
+    if (!target) { toast('目标方块没找到：' + ($('#fillBlock').value || '空')); return; }
+    const modeEl = document.querySelector('input[name="fillMode"]:checked');
+    const mode = modeEl ? modeEl.value : 'all';
+    const sources = S.edit.fillSrc.slice();
+    if (mode === 'replace' && !sources.length) { toast('先添加要被替换的方块'); return; }
+    const st = editTargetState(target);
+    startOp();
+    let n = 0, skip = 0;
+    for (let y = b.y0; y <= b.y1; y++) {
+      for (let z = b.z0; z <= b.z1; z++) {
+        for (let x = b.x0; x <= b.x1; x++) {
+          const cur = S.world.get(x, y, z);
+          const curName = cur ? S.world.infoOf(cur).name.replace('minecraft:', '') : 'air';
+          if (isProtectedName(curName)) { skip++; continue; }
+          if (mode === 'air' && cur !== 0) continue;
+          if (mode === 'replace' && sources.indexOf(curName) < 0) continue;
+          if (setBlock(x, y, z, st)) n++;
+        }
+      }
+    }
+    endOp('填充');
+    toast('填充了 ' + n + ' 个方块' + (skip ? '，跳过 ' + skip + ' 个受保护方块' : ''));
+  }
+
+  function editReplace() {
+    const b = selBounds();
+    if (!b) { toast('请先在选区里设置两个角'); return; }
+    const target = resolveBlockInput($('#replaceTarget').value);
+    if (!target) { toast('目标方块没找到：' + ($('#replaceTarget').value || '空')); return; }
+    const sources = S.edit.replaceSrc.slice();
+    if (!sources.length) { toast('先添加要被替换的源方块'); return; }
+    const surface = $('#chkSurface').checked;
+    const st = editTargetState(target);
+    startOp();
+    let n = 0, skip = 0;
+    for (let y = b.y0; y <= b.y1; y++) {
+      for (let z = b.z0; z <= b.z1; z++) {
+        for (let x = b.x0; x <= b.x1; x++) {
+          const cur = S.world.get(x, y, z);
+          if (!cur) continue;
+          const info = S.world.infoOf(cur);
+          const name = info ? info.name.replace('minecraft:', '') : '';
+          if (isProtectedName(name)) { skip++; continue; }
+          if (sources.indexOf(name) < 0) continue;
+          if (surface && !isExposedCell(x, y, z)) continue;
+          if (setBlock(x, y, z, st)) n++;
+        }
+      }
+    }
+    endOp('替换');
+    toast('替换了 ' + n + ' 个方块' + (skip ? '，跳过 ' + skip + ' 个受保护方块' : ''));
+  }
+
+  function editWrap() {
+    const b = selBounds();
+    if (!b) { toast('请先在选区里设置两个角'); return; }
+    const target = resolveBlockInput($('#shellBlock').value);
+    if (!target) { toast('外壳方块没找到：' + ($('#shellBlock').value || '空')); return; }
+    const th = Math.max(1, Math.min(8, parseInt($('#shellThickness').value, 10) || 1));
+    const st = editTargetState(target);
+    startOp();
+    let n = 0, skip = 0;
+    for (let y = b.y0 - th; y <= b.y1 + th; y++) {
+      for (let z = b.z0 - th; z <= b.z1 + th; z++) {
+        for (let x = b.x0 - th; x <= b.x1 + th; x++) {
+          const inside = x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && z >= b.z0 && z <= b.z1;
+          if (inside) continue;
+          if (isProtectedBlockAt(x, y, z)) { skip++; continue; }
+          if (setBlock(x, y, z, st)) n++;
+        }
+      }
+    }
+    endOp('外包裹');
+    toast('外包裹了 ' + n + ' 个方块（' + th + ' 层）' + (skip ? '，跳过 ' + skip + ' 个受保护方块' : ''));
+  }
+
+  function editLiner() {
+    const b = selBounds();
+    if (!b) { toast('请先在选区里设置两个角'); return; }
+    const target = resolveBlockInput($('#shellBlock').value);
+    if (!target) { toast('外壳方块没找到：' + ($('#shellBlock').value || '空')); return; }
+    const st = editTargetState(target);
+    // 先把要铺的格子找出来（按原始世界判断），再统一放置，避免铺上的方块影响后面的判定
+    const cells = [];
+    let skip = 0;
+    for (let y = b.y0; y <= b.y1; y++) {
+      for (let z = b.z0; z <= b.z1; z++) {
+        for (let x = b.x0; x <= b.x1; x++) {
+          if (S.world.get(x, y, z) !== 0) continue;
+          if (isProtectedBlockAt(x, y, z)) { skip++; continue; }
+          if (!hasSolidNeighbor(x, y, z)) continue;
+          cells.push([x, y, z]);
+        }
+      }
+    }
+    startOp();
+    let n = 0;
+    for (const c of cells) if (setBlock(c[0], c[1], c[2], st)) n++;
+    endOp('内壁贴面');
+    toast('内壁贴面 ' + n + ' 个方块' + (skip ? '，跳过 ' + skip + ' 个受保护方块' : ''));
+  }
+
+  function editHollow() {
+    const b = selBounds();
+    if (!b) { toast('请先在选区里设置两个角'); return; }
+    // 先收集要删的内部方块（按原始世界判断），再统一删除
+    const cells = [];
+    let skip = 0;
+    for (let y = b.y0; y <= b.y1; y++) {
+      for (let z = b.z0; z <= b.z1; z++) {
+        for (let x = b.x0; x <= b.x1; x++) {
+          const cur = S.world.get(x, y, z);
+          if (!cur) continue;
+          const info = S.world.infoOf(cur);
+          const name = info ? info.name.replace('minecraft:', '') : '';
+          if (isProtectedName(name)) { skip++; continue; }
+          if (isExposedCell(x, y, z)) continue;
+          cells.push([x, y, z]);
+        }
+      }
+    }
+    startOp();
+    let n = 0;
+    for (const c of cells) if (setBlock(c[0], c[1], c[2], null)) n++;
+    endOp('仅保留外壳');
+    toast('移除了 ' + n + ' 个内部方块' + (skip ? '，跳过 ' + skip + ' 个受保护方块' : ''));
+  }
+
+  function moveSelection() {
+    const b = selBounds();
+    if (!b) { toast('请先用 1 / 2 设置选区两个角'); return; }
+    const region = S.world.extract(b.x0, b.y0, b.z0, b.x1, b.y1, b.z1);
+    S.clipboard = Tpl.fromRegion(region, '剪贴板');
+    startOp();
+    let removed = 0, skip = 0;
+    for (let y = b.y0; y <= b.y1; y++) {
+      for (let z = b.z0; z <= b.z1; z++) {
+        for (let x = b.x0; x <= b.x1; x++) {
+          const cur = S.world.get(x, y, z);
+          if (!cur) continue;
+          const info = S.world.infoOf(cur);
+          const name = info ? info.name.replace('minecraft:', '') : '';
+          if (isProtectedName(name)) { skip++; continue; }
+          if (setBlock(x, y, z, null)) removed++;
+        }
+      }
+    }
+    endOp('剪切选区');
+    startStamp(Tpl.fromJson(JSON.parse(Tpl.toJson(S.clipboard))), '剪贴板');
+    toast('已剪切 ' + removed + ' 个方块' + (skip ? '（跳过 ' + skip + ' 个受保护方块）' : '') + '，左键贴到新位置');
+  }
+
+  function pasteClipboard() {
+    if (!S.clipboard) { toast('剪贴板是空的，先复制选区'); return; }
+    startStamp(Tpl.fromJson(JSON.parse(Tpl.toJson(S.clipboard))), S.clipboard.name || '剪贴板');
+    toast('剪贴板已跟随准星，左键确认，R 旋转，Esc 取消');
   }
 
   /* ---------------- 模板 / 粘贴 ---------------- */
@@ -553,13 +844,15 @@
     toast('旋转 90°');
   }
 
-  function mirrorStamp() {
+  function mirrorStamp(axis) {
     if (!S.stamp) { toast('先选一个模板或复制选区'); return; }
-    S.stamp.tpl = Tpl.mirror(S.stamp.tpl, 'x');
-    S.stamp.mirrored = S.stamp.mirrored === 'x' ? null : 'x';
+    axis = axis || 'x';
+    S.stamp.tpl = Tpl.mirror(S.stamp.tpl, axis);
+    S.stamp.mirrored = S.stamp.mirrored === axis ? null : axis;
     needsGhostRebuild = true;
     updateStampBase();
-    toast('左右镜像');
+    const names = { x: '左右镜像 (X)', y: '上下翻转 (Y)', z: '前后镜像 (Z)' };
+    toast(names[axis] || '镜像');
   }
 
   function buildGhost() {
@@ -574,9 +867,26 @@
     const tpl = S.stamp.tpl;
     const o = S.stampBase;
     const keep = $('#keepExisting').checked;
+    const ignoreAirEl = $('#ignoreAir');
+    const ignoreAir = ignoreAirEl ? ignoreAirEl.checked : true;
     startOp();
     let n = 0;
+    // 「忽略空气」没勾选时：模板包围盒里、模板本身是空气的格子也一起清掉（矩形粘贴）
+    if (!ignoreAir && !keep) {
+      const has = new Set(tpl.blocks.map(b => b[0] + ',' + b[1] + ',' + b[2]));
+      for (let y = 0; y < tpl.size.y; y++) {
+        for (let z = 0; z < tpl.size.z; z++) {
+          for (let x = 0; x < tpl.size.x; x++) {
+            if (has.has(x + ',' + y + ',' + z)) continue;
+            const wx = o[0] + x, wy = o[1] + y, wz = o[2] + z;
+            if (isProtectedBlockAt(wx, wy, wz)) continue;
+            if (S.world.get(wx, wy, wz) !== 0) setBlock(wx, wy, wz, null);
+          }
+        }
+      }
+    }
     for (const b of Tpl.blocksOf(tpl, o)) {
+      if (isProtectedBlockAt(b.x, b.y, b.z)) continue;
       if (keep && S.world.get(b.x, b.y, b.z) !== 0) continue;
       if (setBlock(b.x, b.y, b.z, b.state)) n++;
     }
@@ -1861,6 +2171,19 @@
     return statsCache;
   }
 
+  let selCountCache = { sig: -1, key: '', count: 0 };
+  /** 选区里非空气方块的数量（按世界 signature + 选区缓存） */
+  function countBlocksIn(b) {
+    const key = [b.x0, b.y0, b.z0, b.x1, b.y1, b.z1].join(',');
+    if (selCountCache.sig === S.world.signature && selCountCache.key === key) return selCountCache.count;
+    let n = 0;
+    S.world.forEach((x, y, z) => {
+      if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && z >= b.z0 && z <= b.z1) n++;
+    });
+    selCountCache = { sig: S.world.signature, key: key, count: n };
+    return n;
+  }
+
   function updateSelInfo() {
     const box = $('#selInfo');
     const b = selBounds();
@@ -1871,9 +2194,20 @@
       box.innerHTML =
         'A <b>' + S.sel.a.join(', ') + '</b><br>' +
         'B <b>' + S.sel.b.join(', ') + '</b><br>' +
-        '尺寸 <b>' + (b.x1 - b.x0 + 1) + ' × ' + (b.y1 - b.y0 + 1) + ' × ' + (b.z1 - b.z0 + 1) + '</b><br>' +
-        '体积 <b>' + n + '</b> 格';
+        '尺寸 <b>' + (b.x1 - b.x0 + 1) + ' × ' + (b.y1 - b.y0 + 1) + ' × ' + (b.z1 - b.z0 + 1) + '</b>　体积 <b>' + n + '</b> 格<br>' +
+        '方块数 <b>' + countBlocksIn(b) + '</b>';
     }
+    // 坐标输入框回填（正在输入的那个框不动）
+    const setVal = (id, v) => {
+      const el = $('#' + id);
+      if (el && document.activeElement !== el) el.value = v;
+    };
+    setVal('selAx', S.sel.a ? S.sel.a[0] : '');
+    setVal('selAy', S.sel.a ? S.sel.a[1] : '');
+    setVal('selAz', S.sel.a ? S.sel.a[2] : '');
+    setVal('selBx', S.sel.b ? S.sel.b[0] : '');
+    setVal('selBy', S.sel.b ? S.sel.b[1] : '');
+    setVal('selBz', S.sel.b ? S.sel.b[2] : '');
     const info = $('#exportInfo');
     const st = worldStats();
     if (!st.bounds) info.textContent = '世界为空';
@@ -1881,6 +2215,7 @@
       info.textContent = '整体范围 ' + (st.bounds.x1 - st.bounds.x0 + 1) + ' × ' + (st.bounds.y1 - st.bounds.y0 + 1) + ' × ' +
         (st.bounds.z1 - st.bounds.z0 + 1) + '，共 ' + st.blocks + ' 个方块';
     }
+    updateEditSelInfo();
   }
 
   function updateStatus() {
@@ -1897,7 +2232,8 @@
       const size = bb ? (bb.x1 - bb.x0 + 1) + '×' + (bb.y1 - bb.y0 + 1) + '×' + (bb.z1 - bb.z0 + 1) : '—';
       const sel = sb ? (sb.x1 - sb.x0 + 1) + '×' + (sb.y1 - sb.y0 + 1) + '×' + (sb.z1 - sb.z0 + 1) : '—';
       bar.innerHTML = '尺寸 <b>' + size + '</b> · 方块 <b>' + st.blocks + '</b> · 种类 <b>' + st.kinds +
-        '</b> · 选区 <b>' + sel + '</b>';
+        '</b> · 选区 <b>' + sel + '</b>' +
+        (S.edit.protectOn && S.edit.protect.length ? ' · 保护 <b>' + S.edit.protect.length + '</b>' : '');
     }
     const btnU = $('#btnUndo'), btnR = $('#btnRedo');
     if (btnU) btnU.disabled = S.undo.length === 0;
@@ -1914,7 +2250,7 @@
     } else if (S.hover && S.hover.ground) target = '地面';
     $('#hudTarget').textContent = target;
     let mode = '放置 · ' + (S.active ? S.active.name : '未选');
-    if (S.stamp) mode = '粘贴「' + S.stamp.name + '」' + (S.stamp.yaw ? ' 旋转' + S.stamp.yaw * 90 + '°' : '') + (S.stamp.mirrored ? ' 镜像' : '');
+    if (S.stamp) mode = '粘贴「' + S.stamp.name + '」' + (S.stamp.yaw ? ' 旋转' + S.stamp.yaw * 90 + '°' : '') + (S.stamp.mirrored ? ' 镜像' + String(S.stamp.mirrored).toUpperCase() : '');
     if (S.mode === 'select') mode = '选区：右键 = 1 点（A），左键 = 2 点（B）';
     if (S.mode === 'view') mode = '浏览：左键旋转 · 右键平移 · 滚轮缩放';
     if (S.mode === '2d') {
@@ -2458,6 +2794,152 @@
     } catch (e) { return false; }
   }
 
+  /* ---------------- 编辑面板（填充 / 替换 / 外壳 / 保护 / 复制移动） ---------------- */
+  function fillEditBlockList() {
+    const dl = $('#editBlockList');
+    if (!dl) return;
+    if (dl.getAttribute('data-ready')) return;
+    dl.setAttribute('data-ready', '1');
+    dl.innerHTML = '';
+    const air = document.createElement('option');
+    air.value = 'air'; air.label = '空气'; air.textContent = '空气';
+    dl.appendChild(air);
+    for (const d of Blocks.list) {
+      const o = document.createElement('option');
+      o.value = d.short;
+      o.label = d.name;
+      o.textContent = d.name;
+      dl.appendChild(o);
+    }
+  }
+
+  function renderEditTagBox(containerId, list, onRemove) {
+    const box = $('#' + containerId);
+    if (!box) return;
+    box.innerHTML = '';
+    if (!list.length) {
+      const h = document.createElement('span');
+      h.className = 'hint';
+      h.textContent = '（还没有）';
+      box.appendChild(h);
+      return;
+    }
+    for (const name of list) {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      const label = document.createElement('span');
+      const d = Blocks.get(name);
+      label.textContent = d ? d.name + ' · ' + name : name;
+      chip.appendChild(label);
+      const x = document.createElement('span');
+      x.className = 'x';
+      x.textContent = '×';
+      x.title = '移除';
+      x.addEventListener('click', () => { onRemove(name); renderEditTags(); });
+      chip.appendChild(x);
+      box.appendChild(chip);
+    }
+  }
+
+  function renderEditTags() {
+    renderEditTagBox('fillSrcTags', S.edit.fillSrc, (n) => { S.edit.fillSrc = S.edit.fillSrc.filter(v => v !== n); });
+    renderEditTagBox('replaceSrcTags', S.edit.replaceSrc, (n) => { S.edit.replaceSrc = S.edit.replaceSrc.filter(v => v !== n); });
+    renderEditTagBox('protectTags', S.edit.protect, (n) => { S.edit.protect = S.edit.protect.filter(v => v !== n); persistProtect(); });
+    updateEditSelInfo();
+    const modeEl = document.querySelector('input[name="fillMode"]:checked');
+    const fs = $('#fillSrcField');
+    if (fs && modeEl) fs.hidden = modeEl.value !== 'replace';
+  }
+
+  function addEditTag(inputId, list) {
+    const el = $('#' + inputId);
+    if (!el) return;
+    const d = resolveBlockInput(el.value);
+    if (!d) { toast('没找到这个方块：' + (el.value || '空')); return; }
+    if (list.indexOf(d.short) < 0) list.push(d.short);
+    el.value = '';
+    if (inputId === 'protectInput') persistProtect();
+    renderEditTags();
+  }
+
+  function updateEditSelInfo() {
+    const el = $('#editSelInfo');
+    if (!el) return;
+    const b = selBounds();
+    if (!b) { el.textContent = '选区：未选择'; return; }
+    const n = (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1) * (b.z1 - b.z0 + 1);
+    el.textContent = '选区：' + (b.x1 - b.x0 + 1) + '×' + (b.y1 - b.y0 + 1) + '×' + (b.z1 - b.z0 + 1) +
+      '（' + n + ' 格）' + (S.edit.protectOn && S.edit.protect.length ? ' · 保护 ' + S.edit.protect.length + ' 种' : '');
+  }
+
+  function openEditDialog() {
+    fillEditBlockList();
+    renderEditTags();
+    updateEditSelInfo();
+    const p = $('#chkProtect');
+    if (p) p.checked = !!S.edit.protectOn;
+    $('#editDlg').showModal();
+  }
+
+  function bindEditDialog() {
+    fillEditBlockList();
+    for (const id of ['#fillBlock', '#replaceTarget', '#shellBlock']) {
+      const el = $(id);
+      if (el && !el.value) el.value = 'stone';
+    }
+    $('#btnOpenEdit').addEventListener('click', openEditDialog);
+    $('#btnOpenEdit2').addEventListener('click', openEditDialog);
+    $('#btnCloseEdit').addEventListener('click', () => $('#editDlg').close());
+    $$('#editDlg .tabs button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tab = btn.getAttribute('data-edit-tab');
+        $$('#editDlg .tabs button').forEach(b => b.classList.toggle('on', b === btn));
+        $$('#editDlg [data-edit-pane]').forEach(p => { p.hidden = p.getAttribute('data-edit-pane') !== tab; });
+      });
+    });
+    $$('input[name="fillMode"]').forEach(r => r.addEventListener('change', () => {
+      const fs = $('#fillSrcField');
+      if (fs) fs.hidden = r.value !== 'replace' || !r.checked;
+    }));
+    $('#btnFillSrcAdd').addEventListener('click', () => addEditTag('fillSrc', S.edit.fillSrc));
+    $('#btnReplaceSrcAdd').addEventListener('click', () => addEditTag('replaceSrc', S.edit.replaceSrc));
+    $('#btnProtectAdd').addEventListener('click', () => addEditTag('protectInput', S.edit.protect));
+    $('#btnFillApply').addEventListener('click', editFill);
+    $('#btnReplaceApply').addEventListener('click', editReplace);
+    $('#btnWrapApply').addEventListener('click', editWrap);
+    $('#btnLinerApply').addEventListener('click', editLiner);
+    $('#btnHollowApply').addEventListener('click', editHollow);
+    $('#shellThickness').addEventListener('input', (e) => {
+      const v = $('#shellThicknessVal');
+      if (v) v.textContent = e.target.value;
+    });
+    $('#btnCopySel2').addEventListener('click', copySelection);
+    $('#btnMoveSel').addEventListener('click', moveSelection);
+    $('#btnPasteClip').addEventListener('click', pasteClipboard);
+    $('#btnCancelStamp').addEventListener('click', cancelStamp);
+    $('#btnRotateStamp').addEventListener('click', rotateStamp);
+    $('#btnMirrorX').addEventListener('click', () => mirrorStamp('x'));
+    $('#btnMirrorY').addEventListener('click', () => mirrorStamp('y'));
+    $('#btnMirrorZ').addEventListener('click', () => mirrorStamp('z'));
+    $('#chkProtect').addEventListener('change', (e) => {
+      S.edit.protectOn = e.target.checked;
+      persistProtect();
+      updateEditSelInfo();
+      toast(S.edit.protectOn ? '保护过滤器已开启（' + S.edit.protect.length + ' 种方块）' : '保护过滤器已关闭');
+    });
+    $('#btnProtectClear').addEventListener('click', () => {
+      S.edit.protect = [];
+      persistProtect();
+      renderEditTags();
+      toast('已清空保护列表');
+    });
+    const ka = $('#keepExisting'), kb = $('#keepExisting2');
+    if (ka && kb) {
+      ka.addEventListener('change', () => { kb.checked = ka.checked; });
+      kb.addEventListener('change', () => { ka.checked = kb.checked; });
+    }
+  }
+
   /* ---------------- 显示模式：逻辑编辑 / 高画质 ---------------- */
   const DISPLAY_KEY = 'mcb.display.v1';
   const TEX_STORE_KEY = 'mcb.textures.v1';
@@ -2599,8 +3081,7 @@
     toast('已恢复程序化纹理');
   }
 
-  function bindDisplay() {
-    $('#btnFocus').addEventListener('click', focusCamera);
+  function bindDisplay() {    $('#btnFocus').addEventListener('click', focusCamera);
     $('#btnDispLogical').addEventListener('click', () => setDisplayMode(false));
     $('#btnDispHQ').addEventListener('click', () => setDisplayMode(true));
     $('#chkWire').addEventListener('change', (e) => { S.display.wire = e.target.checked; persistDisplaySettings(); });
@@ -2636,6 +3117,7 @@
     loadCustomBrushes();
     loadOfficial();
     loadDisplaySettings();
+    loadProtect();
     renderCategories();
     renderPalette();
     renderVariants();
@@ -2646,6 +3128,8 @@
     markDirtyUI();
     bindInput();
     bindDisplay();
+    bindEditDialog();
+    renderEditTags();
     if (S.display.high) ensureTexture();
     loadSavedTextures();
 
@@ -2862,6 +3346,11 @@
     $('#btnSelTplStruct').addEventListener('click', selToOfficialTemplate);
     $('#btnSelA').addEventListener('click', () => setCorner('a'));
     $('#btnSelB').addEventListener('click', () => setCorner('b'));
+    $('#btnApplyCoords').addEventListener('click', applySelCoords);
+    $('#btnSelClear').addEventListener('click', clearSelPoints);
+    $('#btnSelExpand').addEventListener('click', () => expandSelection(parseInt($('#selExpandN').value, 10) || 1));
+    $('#btnSelContract').addEventListener('click', () => contractSelection(parseInt($('#selExpandN').value, 10) || 1));
+    $('#btnSelCenter').addEventListener('click', focusCamera);
     $('#btnCopySel').addEventListener('click', copySelection);
     $('#btnFillSel').addEventListener('click', () => fillSelection(false));
     $('#btnDelSel').addEventListener('click', clearSelection);
@@ -2915,8 +3404,12 @@
         }
       },
       select(a, b) { S.sel.a = a; S.sel.b = b; markDirtyUI(); updateOverlay(true); },
-      copySelection, startStamp, commitStamp, rotateStamp, mirrorStamp,
+      copySelection, startStamp, commitStamp, rotateStamp, mirrorStamp, cancelStamp,
       selBounds,
+      applySelCoords, clearSelPoints, expandSelection, contractSelection,
+      editFill, editReplace, editWrap, editLiner, editHollow,
+      moveSelection, pasteClipboard, resolveBlockInput,
+      getEdit() { return S.edit; },
       saveSelectionAsTemplate,
       doExport,
       importFile,

@@ -51,6 +51,16 @@
   function mirrorState(stateStr, axis) {
     const { name, props } = splitState(stateStr);
     const out = Object.assign({}, props);
+    if (axis === 'y') {
+      // 上下翻转：半砖 / 楼梯 / 门 / 活板门的上下半互换
+      if (props.half && (props.half === 'bottom' || props.half === 'top')) {
+        out.half = props.half === 'bottom' ? 'top' : 'bottom';
+      }
+      if (props.type && (props.type === 'bottom' || props.type === 'top')) {
+        out.type = props.type === 'bottom' ? 'top' : 'bottom';
+      }
+      return joinState(name, out);
+    }
     if (props.facing) {
       const f = props.facing;
       if (axis === 'x') out.facing = ({ east: 'west', west: 'east' })[f] || f;
@@ -79,7 +89,7 @@
   /* ---------------- 模板操作 ---------------- */
   function fromRegion(region, name) {
     const { sx, sy, sz, palette, data } = region;
-    const airIdx = Math.max(0, palette.indexOf('minecraft:air'));
+    const airIdx = palette.indexOf('minecraft:air');   // 没有空气时是 -1，不能当成 0
     const blocks = [];
     let p = 0;
     for (let y = 0; y < sy; y++) {
@@ -119,12 +129,13 @@
   }
 
   function mirror(tpl, axis) {
-    const sx = tpl.size.x, sz = tpl.size.z;
+    const sx = tpl.size.x, sy = tpl.size.y, sz = tpl.size.z;
     const palette = tpl.palette.map(s => mirrorState(s, axis));
     const blocks = tpl.blocks.map(([x, y, z, p]) => {
       const nx = axis === 'x' ? sx - 1 - x : x;
+      const ny = axis === 'y' ? sy - 1 - y : y;
       const nz = axis === 'z' ? sz - 1 - z : z;
-      return [nx, y, nz, p];
+      return [nx, ny, nz, p];
     });
     const fixed = rebuild(palette, blocks);
     return Object.assign({}, tpl, { palette: fixed.palette, blocks: fixed.blocks });

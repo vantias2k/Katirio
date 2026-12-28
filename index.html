@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -303,6 +303,16 @@
   .card .ccat { font-size: 11px; color: var(--dim); text-align: center; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
   .chips .sub { flex: 0 0 100%; font-size: 11px; color: var(--dim); margin-top: 2px; }
+
+  /* 编辑面板 / 选区坐标 */
+  .coordRow { flex-wrap: nowrap; }
+  .coordRow input { flex: 1 1 0; min-width: 0; }
+  .tagRow { display: flex; gap: 6px; }
+  .tagRow input { flex: 1; min-width: 0; }
+  #editDlg .dlgBody { max-height: 62vh; overflow: auto; }
+  #editDlg [data-edit-pane][hidden] { display: none; }
+  #editDlg .field { margin-top: 8px; }
+  #editDlg input[type="range"] { width: 100%; }
   .chip {
     display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
     border-radius: 20px; background: #1a2331; border: 1px solid #2b3a4f; font-size: 12px; cursor: pointer;
@@ -461,6 +471,7 @@
       <button id="btnBrush" title="笔刷形状 / 大小 / 密度">笔刷 <b id="brushLabel">方块 3</b></button>
       <button id="btnMoveMode" class="only-desktop" title="切换 W/S：前后 或 上下（快捷键 V）">移动 <b id="moveModeLabel">左右</b></button>
       <button id="btnFrame" title="内置建筑框架与分享码">建筑框架</button>
+      <button id="btnOpenEdit" title="可视化编辑：填充 / 替换 / 外壳 / 复制移动 / 保护">编辑</button>
     </div>
     <div class="group grow"></div>
     <div class="group">
@@ -554,10 +565,39 @@
           <button id="btnSelA">设 A 点 (1)</button>
           <button id="btnSelB">设 B 点 (2)</button>
         </div>
+        <div class="field" style="margin:6px 0 4px">
+          <label>A 坐标（x / y / z）</label>
+          <div class="btnrow coordRow">
+            <input type="number" id="selAx" placeholder="x">
+            <input type="number" id="selAy" placeholder="y">
+            <input type="number" id="selAz" placeholder="z">
+          </div>
+        </div>
+        <div class="field" style="margin:4px 0">
+          <label>B 坐标（x / y / z）</label>
+          <div class="btnrow coordRow">
+            <input type="number" id="selBx" placeholder="x">
+            <input type="number" id="selBy" placeholder="y">
+            <input type="number" id="selBz" placeholder="z">
+          </div>
+        </div>
+        <div class="btnrow">
+          <button id="btnApplyCoords">应用坐标</button>
+          <button id="btnSelClear" title="只清除选区，不动方块">清空选区</button>
+        </div>
+        <div class="btnrow" style="align-items:center;flex-wrap:nowrap">
+          <input type="number" id="selExpandN" min="1" max="64" value="1" style="flex:0 0 62px">
+          <button id="btnSelExpand">向外扩展</button>
+          <button id="btnSelContract">向内收缩</button>
+        </div>
         <div class="btnrow">
           <button id="btnCopySel" title="Ctrl+C">复制选区</button>
           <button id="btnFillSel" title="F">填充</button>
           <button id="btnDelSel" title="Delete">删除</button>
+        </div>
+        <div class="btnrow">
+          <button id="btnSelCenter" title="镜头对准选区（Home）">居中视角</button>
+          <button id="btnOpenEdit2">编辑面板…</button>
         </div>
       </section>
 
@@ -773,6 +813,116 @@
     <div id="selTplInfo" class="hint" style="margin-top:8px"></div>
   </div>
 </dialog>
+
+<dialog id="editDlg" class="wide">
+  <div class="dlgHead">
+    <span>编辑</span>
+    <div class="tabs">
+      <button data-edit-tab="fill" class="on">填充</button>
+      <button data-edit-tab="replace">替换</button>
+      <button data-edit-tab="shell">外壳</button>
+      <button data-edit-tab="move">复制移动</button>
+      <button data-edit-tab="protect">保护</button>
+    </div>
+    <button id="btnCloseEdit" class="ghost">关闭</button>
+  </div>
+  <div class="dlgBody">
+    <div id="editSelInfo" class="hint" style="margin-bottom:8px">选区：未选择</div>
+
+    <section data-edit-pane="fill">
+      <div class="field">
+        <label>填充模式</label>
+        <label class="chk"><input type="radio" name="fillMode" value="all" checked> 全部填充（覆盖原有方块）</label>
+        <label class="chk"><input type="radio" name="fillMode" value="air"> 仅填补空气（不动已有方块）</label>
+        <label class="chk"><input type="radio" name="fillMode" value="replace"> 只替换指定的方块</label>
+      </div>
+      <div class="field" id="fillSrcField" hidden>
+        <label>要被替换的方块（可添加多个）</label>
+        <div class="tagRow">
+          <input type="text" id="fillSrc" list="editBlockList" placeholder="搜索方块名…">
+          <button id="btnFillSrcAdd">添加</button>
+        </div>
+        <div id="fillSrcTags" class="chips"></div>
+      </div>
+      <div class="field">
+        <label>目标方块（用这个来填）</label>
+        <input type="text" id="fillBlock" list="editBlockList" placeholder="搜索方块名…">
+      </div>
+      <div class="btnrow"><button id="btnFillApply" class="primary">执行填充</button></div>
+    </section>
+
+    <section data-edit-pane="replace" hidden>
+      <div class="field">
+        <label>源方块（要被替换掉的，可添加多个）</label>
+        <div class="tagRow">
+          <input type="text" id="replaceSrc" list="editBlockList" placeholder="搜索方块名…">
+          <button id="btnReplaceSrcAdd">添加</button>
+        </div>
+        <div id="replaceSrcTags" class="chips"></div>
+      </div>
+      <div class="field">
+        <label>目标方块（替换成这个）</label>
+        <input type="text" id="replaceTarget" list="editBlockList" placeholder="搜索方块名…">
+      </div>
+      <label class="chk"><input type="checkbox" id="chkSurface"> 仅处理暴露表面（Surface 模式：只换有空气邻居的方块）</label>
+      <div class="btnrow"><button id="btnReplaceApply" class="primary">执行替换</button></div>
+    </section>
+
+    <section data-edit-pane="shell" hidden>
+      <div class="field">
+        <label>外壳方块</label>
+        <input type="text" id="shellBlock" list="editBlockList" placeholder="搜索方块名…">
+      </div>
+      <div class="field">
+        <label>外包裹厚度 <b id="shellThicknessVal">1</b> 层</label>
+        <input type="range" id="shellThickness" min="1" max="8" value="1">
+      </div>
+      <div class="btnrow">
+        <button id="btnWrapApply" class="primary">外包裹（向外包一层）</button>
+        <button id="btnLinerApply">内壁贴面（内部空气边缘铺一层）</button>
+      </div>
+      <div class="btnrow">
+        <button id="btnHollowApply" title="删掉被完全包住的内部方块，只留外壳">仅保留外壳（空心化）</button>
+      </div>
+      <div class="hint">外包裹 / 内壁贴面会跳过受保护方块；空心化不会删除受保护方块。</div>
+    </section>
+
+    <section data-edit-pane="move" hidden>
+      <label class="chk"><input type="checkbox" id="ignoreAir" checked> 忽略空气（粘贴时不复制空气，不覆盖空位）</label>
+      <label class="chk"><input type="checkbox" id="keepExisting2"> 仅填补空位（保留现有建筑）</label>
+      <div class="btnrow">
+        <button id="btnCopySel2">复制选区</button>
+        <button id="btnMoveSel">移动选区（剪切后粘贴）</button>
+      </div>
+      <div class="btnrow">
+        <button id="btnPasteClip">粘贴剪贴板</button>
+        <button id="btnCancelStamp">取消粘贴</button>
+      </div>
+      <div class="btnrow">
+        <button id="btnRotateStamp">旋转 90°</button>
+        <button id="btnMirrorX">镜像 X</button>
+        <button id="btnMirrorY">镜像 Y</button>
+        <button id="btnMirrorZ">镜像 Z</button>
+      </div>
+      <div class="hint">粘贴时：左键确认，<b>R</b> 旋转、<b>M</b> 镜像 X、<b>Esc</b> 取消。</div>
+    </section>
+
+    <section data-edit-pane="protect" hidden>
+      <label class="chk"><input type="checkbox" id="chkProtect"> 启用保护过滤器（所有批量操作跳过这些方块）</label>
+      <div class="field">
+        <label>受保护的方块（可添加多个，如 stone / air / obsidian）</label>
+        <div class="tagRow">
+          <input type="text" id="protectInput" list="editBlockList" placeholder="搜索方块名…">
+          <button id="btnProtectAdd">添加</button>
+        </div>
+        <div id="protectTags" class="chips"></div>
+      </div>
+      <div class="btnrow"><button id="btnProtectClear">清空保护列表</button></div>
+      <div class="hint">开启后：填充、替换、外包裹、内壁贴面、空心化、删除选区、粘贴 / 移动都会跳过受保护方块（例如保护 air，就只处理已有方块）。</div>
+    </section>
+  </div>
+</dialog>
+<datalist id="editBlockList"></datalist>
 
 <dialog id="frameDlg" class="wide">  <div class="dlgHead">
     <span>建筑框架</span>
