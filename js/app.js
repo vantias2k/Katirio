@@ -25,7 +25,8 @@
     active: null,
     props: {},
     autoFacing: true,
-    mode: 'build',              // build | select | 2d
+    mode: 'build',              // build | select | 2d | view
+    display: { high: false, wire: false, xray: false },   // 逻辑编辑 / 高画质 / 线框 / 半透明
     layer: { anchor: 'bottom', pos: 0, count: 1 },
     joystick: { active: false, x: 0, y: 0, mode: 'lr' },   // lr = 左右/前后，ud = 左右/上下
     brush: { shape: 'cube', size: 3, density: 0.5, hollow: false, customId: null },
@@ -110,6 +111,55 @@
     const right = norm(cross(dir, upW));
     const up = cross(right, dir);
     return { dir, right, up };
+  }
+
+  /* ---------------- 相机：聚焦 / 平移 ---------------- */
+  function focusTarget() {
+    const sb = selBounds();
+    if (sb) {
+      return {
+        x: (sb.x0 + sb.x1 + 1) / 2, y: (sb.y0 + sb.y1 + 1) / 2, z: (sb.z0 + sb.z1 + 1) / 2,
+        radius: Math.max(sb.x1 - sb.x0 + 1, sb.y1 - sb.y0 + 1, sb.z1 - sb.z0 + 1) / 2, sel: true
+      };
+    }
+    const st = worldStats();
+    if (!st.bounds) return null;
+    const b = st.bounds;
+    return {
+      x: (b.x0 + b.x1 + 1) / 2, y: (b.y0 + b.y1 + 1) / 2, z: (b.z0 + b.z1 + 1) / 2,
+      radius: Math.max(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1) / 2, sel: false
+    };
+  }
+
+  function focusCamera() {
+    const t = focusTarget();
+    if (!t) { toast('还没有内容可以聚焦'); return; }
+    if (S.mode === '2d') {
+      S.cam.eye[0] = t.x;
+      S.cam.eye[2] = t.z;
+      S.cam.eye[1] = Math.max(6, t.radius * 2.4 + 6);
+    } else {
+      const dir = camDir();
+      const dist = Math.max(8, t.radius * 1.9 + 4);
+      S.cam.eye[0] = t.x - dir[0] * dist;
+      S.cam.eye[1] = t.y - dir[1] * dist;
+      S.cam.eye[2] = t.z - dir[2] * dist;
+    }
+    updateHover();
+    markDirtyUI();
+    toast('已聚焦' + (t.sel ? '选区' : '建筑') + '中心');
+  }
+
+  /** 浏览模式右键拖动 = 平移视图（抓取世界拖动） */
+  function panCamera(dx, dy) {
+    const b = camBasis();
+    const k = 0.05;
+    S.cam.eye[0] -= b.right[0] * dx * k;
+    S.cam.eye[1] -= b.right[1] * dx * k;
+    S.cam.eye[2] -= b.right[2] * dx * k;
+    S.cam.eye[0] += b.up[0] * dy * k;
+    S.cam.eye[1] += b.up[1] * dy * k;
+    S.cam.eye[2] += b.up[2] * dy * k;
   }
 
   function screenRay(clientX, clientY) {
@@ -464,7 +514,7 @@
     if (sig === S.brushGhostSig) return;
     S.brushGhostSig = sig;
 
-    if (!S.hover || !S.active) { renderer.setGhost(null); return; }
+    if (!S.hover || !S.active || S.mode === 'view') { renderer.setGhost(null); return; }
 
     let cells;
     if (S.mode === '2d') {
@@ -1172,10 +1222,10 @@
   }
 
   function updateModeUI() {
-    const btn = { build: $('#btnModeBuild'), select: $('#btnModeSelect'), '2d': $('#btnMode2D') };
+    const btn = { build: $('#btnModeBuild'), select: $('#btnModeSelect'), '2d': $('#btnMode2D'), view: $('#btnModeView') };
     if (!btn.build) return;
     Object.keys(btn).forEach(k => btn[k] && btn[k].classList.toggle('on', S.mode === k));
-    btn['2d'].disabled = !selBounds();
+    if (btn['2d']) btn['2d'].disabled = !selBounds();
     $('#layerSection').hidden = S.mode !== '2d';
     updateLayerUI();
   }
@@ -1866,6 +1916,7 @@
     let mode = '放置 · ' + (S.active ? S.active.name : '未选');
     if (S.stamp) mode = '粘贴「' + S.stamp.name + '」' + (S.stamp.yaw ? ' 旋转' + S.stamp.yaw * 90 + '°' : '') + (S.stamp.mirrored ? ' 镜像' : '');
     if (S.mode === 'select') mode = '选区：右键 = 1 点（A），左键 = 2 点（B）';
+    if (S.mode === 'view') mode = '浏览：左键旋转 · 右键平移 · 滚轮缩放';
     if (S.mode === '2d') {
       const lr = layerRange();
       mode = lr ? ('2D 第 ' + (lr.y0 - lr.sel.y0 + 1) + '~' + (lr.y1 - lr.sel.y0 + 1) + ' 层（Y=' + lr.y0 + '~' + lr.y1 + '）') : '2D';
@@ -2188,6 +2239,11 @@
         return;
       }
       if (e.button === 1) { pickBlock(S.hover); return; }
+      if (e.button === 0 && S.mode === 'view') {
+        // 浏览模式：左键拖动 = 旋转；右键拖动在 mousemove 里按平移处理
+        S.dragging = { button: 0, x: e.clientX, y: e.clientY, moved: 0, view: true };
+        return;
+      }
       if (e.button === 0) {
         if (S.stamp) { commitStamp(); return; }
         if (S.mode === 'select') { setCorner('b'); return; }
@@ -2215,6 +2271,9 @@
             const k = S.cam.eye[1] * 0.0016;
             S.cam.eye[0] -= dx * k;
             S.cam.eye[2] -= dy * k;
+          } else if (S.mode === 'view') {
+            // 浏览模式：右键拖动 = 平移视图
+            panCamera(dx, dy);
           } else {
             S.cam.yaw -= dx * 0.0045;
             S.cam.pitch -= dy * 0.0045;
@@ -2222,9 +2281,16 @@
           }
         }
         if (d.button === 0 && d.moved > 8) {
-          updateHover();
-          if (S.mode === '2d') breakAt2D();
-          else if (S.mode !== 'select') breakAt(S.hover);
+          if (S.mode === 'view') {
+            // 浏览模式：左键拖动 = 旋转
+            S.cam.yaw -= dx * 0.0045;
+            S.cam.pitch -= dy * 0.0045;
+            S.cam.pitch = Math.max(-1.5533, Math.min(1.5533, S.cam.pitch));
+          } else {
+            updateHover();
+            if (S.mode === '2d') breakAt2D();
+            else if (S.mode !== 'select') breakAt(S.hover);
+          }
         }
       }
       updateHover();
@@ -2234,7 +2300,7 @@
       const d = S.dragging;
       S.dragging = null;
       if (!d) return;
-      if (d.button === 2 && d.moved < 5) {
+      if (d.button === 2 && d.moved < 5 && S.mode !== 'view') {
         updateHover();
         if (S.mode === 'select') setCorner('a');
         else if (S.mode === '2d') placeAt2D();
@@ -2244,6 +2310,19 @@
 
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
+      if (S.mode === 'view') {
+        // 浏览模式：滚轮缩放（沿视线方向前后移动）
+        const t = focusTarget();
+        const c = t ? [t.x, t.y, t.z] : S.cam.eye;
+        const dist = Math.max(1, Math.hypot(S.cam.eye[0] - c[0], S.cam.eye[1] - c[1], S.cam.eye[2] - c[2]));
+        const step = Math.max(0.8, Math.min(30, dist * 0.08)) * (e.deltaY > 0 ? -1 : 1);
+        const dir = camDir();
+        S.cam.eye[0] += dir[0] * step;
+        S.cam.eye[1] += dir[1] * step;
+        S.cam.eye[2] += dir[2] * step;
+        updateHover();
+        return;
+      }
       if (S.mode === '2d') {
         if (e.ctrlKey || e.metaKey) {
           S.cam.eye[1] = Math.max(2, S.cam.eye[1] * (e.deltaY > 0 ? 1.12 : 0.89));
@@ -2283,6 +2362,7 @@
         case 'f': case 'F': fillSelection(false); return;
         case 'v': case 'V': toggleMoveMode(); return;
         case 'Delete': clearSelection(); return;
+        case 'Home': focusCamera(); return;
         case '[': adjustBrushSize(-2); return;
         case ']': adjustBrushSize(2); return;
         case 'PageUp': if (S.mode === '2d') { moveLayer(1); return; } break;
@@ -2336,7 +2416,10 @@
       fov: S.cam.fov,
       ghostOffset: S.stamp ? S.stampBase : [0, 0, 0],
       layerOn: !!lr,
-      layerRange: lr ? [lr.y0, lr.y1] : null
+      layerRange: lr ? [lr.y0, lr.y1] : null,
+      useTex: S.display.high,
+      wire: S.display.wire,
+      xray: S.display.xray
     });
 
     updateOverlay(false);
@@ -2375,6 +2458,165 @@
     } catch (e) { return false; }
   }
 
+  /* ---------------- 显示模式：逻辑编辑 / 高画质 ---------------- */
+  const DISPLAY_KEY = 'mcb.display.v1';
+  const TEX_STORE_KEY = 'mcb.textures.v1';
+
+  function loadDisplaySettings() {
+    try {
+      const d = JSON.parse(localStorage.getItem(DISPLAY_KEY) || 'null');
+      if (d) {
+        S.display.high = !!d.high;
+        S.display.wire = !!d.wire;
+        S.display.xray = !!d.xray;
+      }
+    } catch (e) { }
+  }
+
+  function persistDisplaySettings() {
+    try { localStorage.setItem(DISPLAY_KEY, JSON.stringify(S.display)); } catch (e) { }
+  }
+
+  function updateDisplayUI() {
+    const lb = $('#btnDispLogical'), hq = $('#btnDispHQ');
+    if (lb) lb.classList.toggle('on', !S.display.high);
+    if (hq) hq.classList.toggle('on', S.display.high);
+    const w = $('#chkWire'), x = $('#chkXray');
+    if (w) w.checked = S.display.wire;
+    if (x) x.checked = S.display.xray;
+    const info = $('#texInfo');
+    if (info) {
+      const n = (typeof MCTextures !== 'undefined') ? MCTextures.overrideCount() : 0;
+      info.textContent = (S.display.high ? '当前：高画质（纹理）' : '当前：逻辑编辑（纯色）') +
+        ' · 已上传材质 ' + n + ' 张' +
+        (S.display.high && !n ? '（程序化纹理）' : '');
+    }
+  }
+
+  function ensureTexture() {
+    try {
+      MCTextures.ensure();
+      renderer.setTexture(MCTextures.atlas());
+    } catch (e) { toast('纹理生成失败：' + e.message); }
+  }
+
+  function setDisplayMode(high) {
+    S.display.high = !!high;
+    if (S.display.high) ensureTexture();
+    persistDisplaySettings();
+    updateDisplayUI();
+    markDirtyUI();
+    toast(S.display.high ? '高画质模式：纹理' : '逻辑编辑模式：纯色');
+  }
+
+  function readTexStore() {
+    try {
+      const o = JSON.parse(localStorage.getItem(TEX_STORE_KEY) || 'null');
+      return (o && typeof o === 'object') ? o : {};
+    } catch (e) { return {}; }
+  }
+  function writeTexStore(o) {
+    try { localStorage.setItem(TEX_STORE_KEY, JSON.stringify(o)); } catch (e) { }
+  }
+
+  function loadImg(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片读取失败')); };
+      img.src = url;
+    });
+  }
+  function imgToPixels(img) {
+    const c = document.createElement('canvas'); c.width = 16; c.height = 16;
+    const g = c.getContext('2d');
+    g.imageSmoothingEnabled = true;
+    g.drawImage(img, 0, 0, 16, 16);
+    return g.getImageData(0, 0, 16, 16).data;
+  }
+  function pixelsToDataUrl(px) {
+    const c = document.createElement('canvas'); c.width = 16; c.height = 16;
+    const g = c.getContext('2d');
+    g.putImageData(new ImageData(new Uint8ClampedArray(px), 16, 16), 0, 0);
+    return c.toDataURL('image/png');
+  }
+  function dataUrlToPixels(url) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => { try { resolve(imgToPixels(img)); } catch (e) { reject(e); } };
+      img.onerror = () => reject(new Error('图片读取失败'));
+      img.src = url;
+    });
+  }
+
+  async function handleTextureFiles(files) {
+    const list = Array.from(files || []).filter(f => /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name));
+    if (!list.length) { toast('没有可用的图片文件（支持 PNG / JPG / WebP）'); return; }
+    const store = readTexStore();
+    let ok = 0;
+    const miss = [];
+    for (const file of list) {
+      const base = file.name.replace(/\.[^.]+$/, '');
+      const key = MCTextures.resolveKey(base);
+      if (!key) { miss.push(file.name); continue; }
+      try {
+        const px = imgToPixels(await loadImg(file));
+        MCTextures.setPixels(key, px);
+        store[key] = pixelsToDataUrl(px);
+        ok++;
+      } catch (e) { miss.push(file.name); }
+    }
+    if (ok) {
+      writeTexStore(store);
+      ensureTexture();
+      if (!S.display.high) setDisplayMode(true);
+    }
+    updateDisplayUI();
+    toast('已应用 ' + ok + ' 张材质' + (miss.length ? '；没匹配到方块名：' + miss.slice(0, 3).join('、') + (miss.length > 3 ? ' 等 ' + miss.length + ' 个' : '') : ''));
+  }
+
+  async function loadSavedTextures() {
+    const store = readTexStore();
+    const keys = Object.keys(store);
+    if (!keys.length) return;
+    let n = 0;
+    for (const k of keys) {
+      try {
+        const px = await dataUrlToPixels(store[k]);
+        if (MCTextures.setPixels(k, px)) n++;
+      } catch (e) { }
+    }
+    if (n) ensureTexture();
+    updateDisplayUI();
+  }
+
+  function resetUserTextures() {
+    try { localStorage.removeItem(TEX_STORE_KEY); } catch (e) { }
+    if (typeof MCTextures !== 'undefined' && MCTextures.clearOverrides) MCTextures.clearOverrides();
+    ensureTexture();
+    updateDisplayUI();
+    toast('已恢复程序化纹理');
+  }
+
+  function bindDisplay() {
+    $('#btnFocus').addEventListener('click', focusCamera);
+    $('#btnDispLogical').addEventListener('click', () => setDisplayMode(false));
+    $('#btnDispHQ').addEventListener('click', () => setDisplayMode(true));
+    $('#chkWire').addEventListener('change', (e) => { S.display.wire = e.target.checked; persistDisplaySettings(); });
+    $('#chkXray').addEventListener('change', (e) => { S.display.xray = e.target.checked; persistDisplaySettings(); });
+    $('#btnTexUpload').addEventListener('click', () => {
+      const input = $('#texFileInput');
+      input.value = '';
+      input.onchange = () => handleTextureFiles(input.files);
+      input.click();
+    });
+    $('#btnTexReset').addEventListener('click', () => {
+      if (!confirm('恢复程序化纹理？上传的材质会被清掉。')) return;
+      resetUserTextures();
+    });
+  }
+
   /* ---------------- 启动 ---------------- */
   function init() {
     canvas = $('#view');
@@ -2393,14 +2635,19 @@
     loadTemplates();
     loadCustomBrushes();
     loadOfficial();
+    loadDisplaySettings();
     renderCategories();
     renderPalette();
     renderVariants();
     renderTemplates();
     updateBrushLabel();
     updateDevUI();
+    updateDisplayUI();
     markDirtyUI();
     bindInput();
+    bindDisplay();
+    if (S.display.high) ensureTexture();
+    loadSavedTextures();
 
     renderer.resize();
     updateOverlay(true);
@@ -2658,7 +2905,13 @@
         const n = times || 1;
         for (let i = 0; i < n; i++) {
           processDirty(4096, 5000);
-          renderer.render({ eye: S.cam.eye, dir: camDir(), fov: S.cam.fov, ghostOffset: S.stamp ? S.stampBase : null });
+          const lr = S.mode === '2d' ? layerRange() : null;
+          renderer.render({
+            eye: S.cam.eye, dir: camDir(), up: cameraUp(), fov: S.cam.fov,
+            ghostOffset: S.stamp ? S.stampBase : null,
+            layerOn: !!lr, layerRange: lr ? [lr.y0, lr.y1] : null,
+            useTex: S.display.high, wire: S.display.wire, xray: S.display.xray
+          });
         }
       },
       select(a, b) { S.sel.a = a; S.sel.b = b; markDirtyUI(); updateOverlay(true); },
@@ -2673,6 +2926,12 @@
       worldStats,
       buildOBJ,
       exportPNG,
+      focusCamera,
+      panCamera,
+      setDisplayMode,
+      updateDisplayUI,
+      getDisplay() { return S.display; },
+      handleTextureFiles,
       templatesToJSON,
       mergeTemplates,
       getTemplates() { return S.tpls; },

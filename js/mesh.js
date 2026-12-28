@@ -112,11 +112,12 @@
   }
 
   /* ---------------- 网格缓冲 ----------------
-   * 顶点格式（11 floats = 44 bytes）：
-   *   pos3 + normal3 + color3 + ao1 + blockY1
+   * 顶点格式（14 floats = 56 bytes）：
+   *   pos3 + normal3 + color3 + ao1 + blockY1 + uv2 + layer1
    * blockY 是该方块所在的整数 Y，用于 2D 分层模式的实时裁剪。
+   * uv 是面内 0..1 的纹理坐标；layer 是纹理图集里的层号（-1 = 没有纹理，用纯色）。
    */
-  const VERT = 11;
+  const VERT = 14;
   class QuadBuf {
     constructor(cap) {
       this.a = new Float32Array((cap || 4096) * VERT);
@@ -130,18 +131,30 @@
       nb.set(this.a.subarray(0, this.n));
       this.a = nb;
     }
-    vertex(x, y, z, nx, ny, nz, r, g, b, ao, by) {
+    vertex(x, y, z, nx, ny, nz, r, g, b, ao, by, u, v, layer) {
       const a = this.a, i = this.n;
       a[i] = x; a[i + 1] = y; a[i + 2] = z;
       a[i + 3] = nx; a[i + 4] = ny; a[i + 5] = nz;
       a[i + 6] = r; a[i + 7] = g; a[i + 8] = b;
       a[i + 9] = ao;
       a[i + 10] = by;
+      a[i + 11] = u || 0; a[i + 12] = v || 0;
+      a[i + 13] = (layer === undefined || layer === null) ? -1 : layer;
       this.n = i + VERT;
     }
     finish() {
       return this.n ? this.a.slice(0, this.n) : null;
     }
+  }
+
+  /** 面内 UV（0..1）：竖直面 v 朝上，顶/底面水平铺开 */
+  function faceUV(axis, b, p) {
+    const ex = Math.max(1e-6, b[3] - b[0]);
+    const ey = Math.max(1e-6, b[4] - b[1]);
+    const ez = Math.max(1e-6, b[5] - b[2]);
+    if (axis === 0) return [(p[2] - b[2]) / ez, 1 - (p[1] - b[1]) / ey];
+    if (axis === 2) return [(p[0] - b[0]) / ex, 1 - (p[1] - b[1]) / ey];
+    return [(p[0] - b[0]) / ex, (p[2] - b[2]) / ez];
   }
 
   /* ---------------- 邻接查询 ---------------- */
@@ -210,9 +223,17 @@
       let col = def ? rgbOf(def.color) : hashColor(info ? info.name : 'unknown');
       let topCol = def && def.top ? rgbOf(def.top) : col;
 
+      // 纹理层（高画质模式用；没加载 textures.js 时保持 -1 = 纯色）
+      let layer = -1, topLayer = -1;
+      const tex = global.MCTextures;
+      if (tex && info) {
+        layer = tex.layerFor(info.name, false);
+        topLayer = tex.layerFor(info.name, true);
+      }
+
       /* 交叠植物：两面交叉的贴片 */
       if (def && def.shape === 'cross') {
-        emitCross(buf, x, y, z, col);
+        emitCross(buf, x, y, z, col, layer);
         return;
       }
 
@@ -237,8 +258,10 @@
             }
 
             // 每面颜色（原木/草方块顶面）
+            const topFace = !!(def && def.top && axisIsTop(def, props, axis, s));
             let c = col;
-            if (def && def.top && axisIsTop(def, props, axis, s)) c = topCol;
+            if (topFace) c = topCol;
+            const useLayer = topFace ? topLayer : layer;
 
             const corners = faceCorners(axis, s, b);
             const aoVals = [];
@@ -269,8 +292,9 @@
             const order = [0, 1, 2, 0, 2, 3];
             for (const oi of order) {
               const p = corners[oi];
+              const uv = faceUV(axis, b, p);
               buf.vertex(x + p[0], y + p[1], z + p[2], nx2, ny2, nz2,
-                c[0], c[1], c[2], aoVals[oi], y);
+                c[0], c[1], c[2], aoVals[oi], y, uv[0], uv[1], useLayer);
             }
           }
         }
@@ -293,7 +317,7 @@
     return axis === 1 && s > 0;
   }
 
-  function emitCross(buf, x, y, z, col) {
+  function emitCross(buf, x, y, z, col, layer) {
     const a = 0.146, b = 0.854;
     const quads = [
       [[a, 0, a], [b, 0, b], [b, 1, b], [a, 1, a]],
@@ -303,7 +327,8 @@
       const order = [0, 1, 2, 0, 2, 3];
       for (const i of order) {
         const p = q[i];
-        buf.vertex(x + p[0], y + p[1], z + p[2], 0, 1, 0, col[0], col[1], col[2], 1, y);
+        buf.vertex(x + p[0], y + p[1], z + p[2], 0, 1, 0, col[0], col[1], col[2], 1, y,
+          p[0] > 0.5 ? 1 : 0, p[1], layer);
       }
     }
   }
@@ -320,7 +345,7 @@
       const props = info ? info.props : {};
       const col = def ? rgbOf(def.color) : hashColor(info ? info.name : 'x');
       const boxes = boxesFor(def, props);
-      if (!boxes) { emitCross(buf, it.x, it.y, it.z, col); continue; }
+      if (!boxes) { emitCross(buf, it.x, it.y, it.z, col, -1); continue; }
       for (const b of boxes) {
         for (let axis = 0; axis < 3; axis++) {
           for (let s = -1; s <= 1; s += 2) {
@@ -329,7 +354,8 @@
             const order = [0, 1, 2, 0, 2, 3];
             for (const oi of order) {
               const p = corners[oi];
-              buf.vertex(it.x + p[0], it.y + p[1], it.z + p[2], nx, ny, nz, col[0], col[1], col[2], 1, it.y);
+              buf.vertex(it.x + p[0], it.y + p[1], it.z + p[2], nx, ny, nz, col[0], col[1], col[2], 1, it.y,
+                0, 0, -1);
             }
           }
         }

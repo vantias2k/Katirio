@@ -28,11 +28,11 @@
 
   /* ---------- 顶栏 ---------- */
   #topbar {
-    display: flex; align-items: center; gap: 14px; padding: 0 12px;
-    height: 48px; flex: 0 0 48px; background: var(--panel);
+    display: flex; align-items: center; gap: 14px; padding: 6px 12px; row-gap: 6px;
+    height: auto; flex: 0 0 auto; flex-wrap: wrap; background: var(--panel);
     border-bottom: 1px solid var(--line);
   }
-  .brand { display: flex; align-items: baseline; gap: 8px; }
+  .brand { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
   .brand b { font-size: 15px; letter-spacing: .5px; color: #fff; }
   .brand b::before { content: "◼"; color: var(--accent2); margin-right: 6px; }
   .brand span { color: var(--dim); font-size: 11px; }
@@ -183,6 +183,10 @@
     border: 1px solid rgba(255,255,255,.06); line-height: 1.7;
   }
   #hud b { color: var(--accent2); font-weight: 500; }
+  #hud button {
+    pointer-events: auto; margin-top: 5px; padding: 2px 10px; font-size: 11px;
+    border-radius: 6px; background: rgba(30, 44, 62, .8); border: 1px solid #2b3a4f; color: #cfe0f5;
+  }
   #crosshair {
     position: absolute; left: 50%; top: 50%; width: 14px; height: 14px;
     margin: -7px 0 0 -7px; pointer-events: none; opacity: .55;
@@ -451,6 +455,7 @@
       <button id="btnModeBuild" class="seg on" title="普通三维建造">建造</button>
       <button id="btnModeSelect" class="seg" title="左右键选两个角">选区</button>
       <button id="btnMode2D" class="seg" title="逐层平面编辑" disabled>2D 编辑</button>
+      <button id="btnModeView" class="seg" title="浏览：左键旋转 · 右键平移 · 滚轮缩放">浏览</button>
     </div>
     <div class="group">
       <button id="btnBrush" title="笔刷形状 / 大小 / 密度">笔刷 <b id="brushLabel">方块 3</b></button>
@@ -486,6 +491,7 @@
         <div>坐标 <b id="hudPos">—</b></div>
         <div>目标 <b id="hudTarget">—</b></div>
         <div>模式 <b id="hudMode">放置</b></div>
+        <button id="btnFocus" title="镜头对准选区 / 建筑中心（Home）">聚焦</button>
       </div>
       <div id="crosshair"></div>
       <div id="restoreBar" hidden>
@@ -578,6 +584,21 @@
       </section>
 
       <section>
+        <h3>显示</h3>
+        <div class="btnrow">
+          <button id="btnDispLogical" class="on" title="纯色 / 线框 / 半透明，按方块自动配色，不依赖纹理">逻辑编辑</button>
+          <button id="btnDispHQ" title="程序化像素纹理，或使用你上传的材质">高画质</button>
+        </div>
+        <label class="chk"><input type="checkbox" id="chkWire"> 线框（只画方块边框）</label>
+        <label class="chk"><input type="checkbox" id="chkXray"> 半透明（透视看到内部）</label>
+        <div class="btnrow" style="margin-top:8px">
+          <button id="btnTexUpload" title="按方块名匹配的 PNG：stone.png、oak_planks.png…">上传材质</button>
+          <button id="btnTexReset" title="删除上传的材质，恢复程序化纹理">恢复程序化</button>
+        </div>
+        <div id="texInfo" class="hint"></div>
+      </section>
+
+      <section>
         <h3>导出</h3>
         <div id="exportInfo" class="hint"></div>
         <label class="chk"><input type="checkbox" id="onlySel"> 只导出选区</label>
@@ -614,6 +635,7 @@
 
 <input type="file" id="fileInput" hidden>
 <input type="file" id="tplFileInput" hidden>
+<input type="file" id="texFileInput" hidden accept="image/*" multiple>
 <div id="dropOverlay">
   <div class="dropBox">松手导入建筑<br><span>.litematic / .schem / .schematic / .nbt / .json</span></div>
 </div>
@@ -684,6 +706,7 @@
 <script src="js/presets.js"></script>
 <script src="js/official.js"></script>
 <script src="js/store.js"></script>
+<script src="js/textures.js"></script>
 <script src="js/gl.js"></script>
 <script src="js/app.js"></script>
 <dialog id="brushDlg">

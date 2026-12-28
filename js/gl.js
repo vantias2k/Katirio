@@ -60,12 +60,17 @@ layout(location=1) in vec3 aNrm;
 layout(location=2) in vec3 aCol;
 layout(location=3) in float aAo;
 layout(location=4) in float aBlockY;
+layout(location=5) in vec2 aUv;
+layout(location=6) in float aLayer;
 uniform mat4 uVP;
 uniform vec3 uCam;
 uniform vec3 uOffset;
 out vec3 vCol;
+out float vShade;
 out float vFog;
 out float vBlockY;
+out vec2 vUv;
+out float vLayer;
 void main() {
   vec3 wp = aPos + uOffset;
   gl_Position = uVP * vec4(wp, 1.0);
@@ -75,32 +80,59 @@ void main() {
   float diff = max(dot(n, normalize(vec3(0.42, 1.0, 0.32))), 0.0);
   float side = max(dot(n, normalize(vec3(-0.5, 0.2, -0.6))), 0.0);
   float shade = 0.58 + 0.30 * diff + 0.16 * side;
-  vCol = aCol * min(shade, 1.0) * aAo;
+  vShade = min(shade, 1.0) * aAo;
+  vCol = aCol;
   vBlockY = aBlockY;
+  vUv = aUv;
+  vLayer = aLayer;
 }`;
 
   const FS_VOXEL = `#version 300 es
 precision highp float;
+precision highp sampler2D;
 in vec3 vCol;
+in float vShade;
 in float vFog;
 in float vBlockY;
+in vec2 vUv;
+in float vLayer;
 uniform vec3 uSky;
 uniform float uAlpha;
 uniform float uLayerOn;
 uniform vec2 uLayerRange;
+uniform sampler2D uTex;
+uniform float uAtlasGrid;
+uniform float uUseTex;
+uniform float uWire;
 out vec4 outColor;
 void main() {
-  vec3 c = mix(vCol, uSky, vFog);
+  vec3 base = vCol;
+  float alpha = uAlpha;
+  if (uUseTex > 0.5 && vLayer >= 0.0) {
+    float col0 = mod(vLayer, uAtlasGrid);
+    float row0 = floor(vLayer / uAtlasGrid);
+    vec2 auv = (vec2(col0, row0) + (0.5 + vUv * 15.0) / 16.0) / uAtlasGrid;
+    vec4 t = texture(uTex, auv);
+    if (t.a < 0.35) discard;
+    base = t.rgb;
+    alpha *= t.a;
+  }
+  if (uWire > 0.5) {
+    vec2 e = min(vUv, 1.0 - vUv);
+    if (min(e.x, e.y) > 0.06) discard;
+  }
+  vec3 c = base * vShade;
+  c = mix(c, uSky, vFog);
   if (uLayerOn > 0.5) {
     // 只显示 [y0, y1] 这一叠层；再下面一层的方块画成淡色底图，方便看位置
     if (vBlockY > uLayerRange.y + 0.5) discard;
     if (vBlockY < uLayerRange.x - 1.5) discard;
     if (vBlockY < uLayerRange.x - 0.5) {
-      outColor = vec4(mix(vCol, uSky, 0.45), 0.26);
+      outColor = vec4(mix(c, uSky, 0.45), 0.26);
       return;
     }
   }
-  outColor = vec4(c, uAlpha);
+  outColor = vec4(c, alpha);
 }`;
 
   const VS_LINE = `#version 300 es
@@ -181,6 +213,12 @@ void main() {
       this.uAlpha = gl.getUniformLocation(this.progVoxel, 'uAlpha');
       this.uLayerOn = gl.getUniformLocation(this.progVoxel, 'uLayerOn');
       this.uLayerRange = gl.getUniformLocation(this.progVoxel, 'uLayerRange');
+      this.uTex = gl.getUniformLocation(this.progVoxel, 'uTex');
+      this.uAtlasGrid = gl.getUniformLocation(this.progVoxel, 'uAtlasGrid');
+      this.uUseTex = gl.getUniformLocation(this.progVoxel, 'uUseTex');
+      this.uWire = gl.getUniformLocation(this.progVoxel, 'uWire');
+      this.tex = null;
+      this.texGrid = 1;
       this.uVPl = gl.getUniformLocation(this.progLine, 'uVP');
       this.uSkyTop = gl.getUniformLocation(this.progSky, 'uTop');
       this.uSkyBottom = gl.getUniformLocation(this.progSky, 'uBottom');
@@ -269,7 +307,7 @@ void main() {
         gl.bindVertexArray(vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
         gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-        const stride = 44;
+        const stride = 56;
         gl.enableVertexAttribArray(0);
         gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
         gl.enableVertexAttribArray(1);
@@ -280,8 +318,12 @@ void main() {
         gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 36);
         gl.enableVertexAttribArray(4);
         gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 40);
+        gl.enableVertexAttribArray(5);
+        gl.vertexAttribPointer(5, 2, gl.FLOAT, false, stride, 44);
+        gl.enableVertexAttribArray(6);
+        gl.vertexAttribPointer(6, 1, gl.FLOAT, false, stride, 52);
         gl.bindVertexArray(null);
-        return { vao, vbo, count: data.length / 11 };
+        return { vao, vbo, count: data.length / 14 };
       };
 
       const dispose = (b) => { if (b) { gl.deleteBuffer(b.vbo); gl.deleteVertexArray(b.vao); } };
@@ -315,7 +357,7 @@ void main() {
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-      const stride = 44;
+      const stride = 56;
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
       gl.enableVertexAttribArray(1);
@@ -326,8 +368,27 @@ void main() {
       gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 36);
       gl.enableVertexAttribArray(4);
       gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 40);
+      gl.enableVertexAttribArray(5);
+      gl.vertexAttribPointer(5, 2, gl.FLOAT, false, stride, 44);
+      gl.enableVertexAttribArray(6);
+      gl.vertexAttribPointer(6, 1, gl.FLOAT, false, stride, 52);
       gl.bindVertexArray(null);
-      this.ghost = { vao, vbo, count: data.length / 11 };
+      this.ghost = { vao, vbo, count: data.length / 14 };
+    }
+
+    /** 上传高画质纹理图集（16×16 瓦片） */
+    setTexture(t) {
+      const gl = this.gl;
+      if (!this.tex) this.tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.tex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, t.width, t.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, t.data);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.texGrid = t.grid || 1;
+      gl.bindTexture(gl.TEXTURE_2D, null);
     }
 
     /* ---------------- 线框 ---------------- */
@@ -373,12 +434,23 @@ void main() {
       gl.uniformMatrix4fv(this.uVPv, false, this.vp);
       gl.uniform3fv(this.uCam, cam.eye);
       gl.uniform3fv(this.uSky, SKY_FOG);
-      gl.uniform1f(this.uAlpha, 1.0);
       gl.uniform3f(this.uOffset, 0, 0, 0);
       gl.uniform1f(this.uLayerOn, cam.layerOn ? 1.0 : 0.0);
       if (cam.layerRange) gl.uniform2f(this.uLayerRange, cam.layerRange[0], cam.layerRange[1]);
       else gl.uniform2f(this.uLayerRange, 0, 0);
-      gl.depthMask(true);
+      // 高画质纹理 / 线框 / 半透明透视
+      const useTex = !!(cam.useTex && this.tex);
+      if (useTex) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.tex);
+        gl.uniform1i(this.uTex, 0);
+        gl.uniform1f(this.uAtlasGrid, this.texGrid || 1);
+      }
+      gl.uniform1f(this.uUseTex, useTex ? 1.0 : 0.0);
+      gl.uniform1f(this.uWire, cam.wire ? 1.0 : 0.0);
+      const xray = !!cam.xray;
+      gl.uniform1f(this.uAlpha, xray ? 0.5 : 1.0);
+      gl.depthMask(!xray);
 
       for (const entry of this.chunks.values()) {
         if (!entry.o) continue;
