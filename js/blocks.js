@@ -237,6 +237,7 @@
   add('sand', '沙子', '#e0d7a8', { cat: N });
   add('red_sand', '红沙', '#b86420', { cat: N });
   add('gravel', '砂砾', '#8a8a8a', { cat: N });
+  add('water', '水', '#3a78c8', { cat: N, shape: 'glass', transparent: true, alpha: 0.62 });
   add('clay', '黏土', '#a0a6b0', { cat: N });
   add('mud', '泥巴', '#5c4a3a', { cat: N });
   add('snow_block', '雪块', '#f2f8f8', { cat: N });

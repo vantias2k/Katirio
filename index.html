@@ -316,6 +316,21 @@
   #packDlg .dlgBody { max-height: 60vh; overflow: auto; }
   #packDlg code { color: #a9c9ee; font-family: Consolas, monospace; }
   #packDlg .chip { cursor: default; }
+
+  /* 光影与展示 */
+  .fxPresets { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
+  .fxCard {
+    text-align: left; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--line);
+    background: #131b26; color: var(--text); cursor: pointer;
+  }
+  .fxCard b { display: block; margin-bottom: 2px; font-size: 13px; }
+  .fxCard span { font-size: 11px; color: var(--dim); }
+  .fxCard.on { border-color: var(--accent); background: #1c2a3c; }
+  #fxDlg .dlgBody { max-height: 64vh; overflow: auto; }
+  #fxDlg select {
+    padding: 5px 8px; border-radius: 7px; background: #0f151d;
+    border: 1px solid var(--line); color: var(--text); font: inherit;
+  }
   .chip {
     display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
     border-radius: 20px; background: #1a2331; border: 1px solid #2b3a4f; font-size: 12px; cursor: pointer;
@@ -641,6 +656,9 @@
         <div class="btnrow">
           <button id="btnPackImport" title="本地解析 .zip 材质包或 .jar 模组：读取 blockstates / models / textures，注册模组方块">材质包 / 模组 JAR…</button>
         </div>
+        <div class="btnrow">
+          <button id="btnFx" title="光影预设 / 太阳角度 / 阴影 / Bloom / 雾 / 自动旋转 / 第一人称漫游 / 高清截图">光影与展示…</button>
+        </div>
         <div id="texInfo" class="hint"></div>
       </section>
 
@@ -948,6 +966,34 @@
     <div id="packInfo" class="hint" style="margin-top:8px">还没有导入</div>
     <div id="packBlocks" class="chips"></div>
     <div id="packMissing" class="hint" style="color:#f0b45a"></div>
+  </div>
+</dialog>
+
+<dialog id="fxDlg" class="wide">
+  <div class="dlgHead">
+    <span>光影与展示</span>
+    <button id="btnCloseFx" class="ghost">关闭</button>
+  </div>
+  <div class="dlgBody">
+    <label class="chk"><input type="checkbox" id="fxOn" checked> 启用光影（阴影 / Bloom / 体积光 / ACES 色调映射 / 色彩分级）</label>
+    <div class="fxPresets" id="fxPresets"></div>
+    <div class="field"><label>太阳角度 <b id="fxSunVal">52</b>°</label><input type="range" id="fxSun" min="3" max="88" value="52"></div>
+    <div class="field"><label>阴影强度 <b id="fxShadowVal">85</b>%</label><input type="range" id="fxShadow" min="0" max="100" value="85"></div>
+    <div class="field"><label>Bloom 强度 <b id="fxBloomVal">42</b>%</label><input type="range" id="fxBloom" min="0" max="150" value="42"></div>
+    <div class="field"><label>雾浓度 <b id="fxFogVal">38</b>%</label><input type="range" id="fxFog" min="0" max="200" value="38"></div>
+    <div class="field">
+      <label>阴影贴图</label>
+      <select id="fxShadowSize">
+        <option value="0">关闭</option>
+        <option value="1024">1024</option>
+        <option value="2048" selected>2048</option>
+        <option value="4096">4096</option>
+      </select>
+    </div>
+    <label class="chk"><input type="checkbox" id="fxRotate"> 自动旋转展示（围绕选区 / 建筑中心）</label>
+    <label class="chk"><input type="checkbox" id="fxWalk"> 第一人称漫游（WASD + 鼠标锁定，Esc 退出）</label>
+    <div class="btnrow"><button id="btnHdShot" class="primary">一键高清截图（PNG，3840 宽）</button></div>
+    <div class="hint" id="fxInfo"></div>
   </div>
 </dialog>
 

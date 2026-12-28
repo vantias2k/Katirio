@@ -28,6 +28,8 @@
     mode: 'build',              // build | select | 2d | view
     display: { high: false, wire: false, xray: false },   // 逻辑编辑 / 高画质 / 线框 / 半透明
     edit: { fillSrc: [], replaceSrc: [], protect: [], protectOn: false },   // 编辑面板状态
+    fx: null,                    // 光影参数（init 时 loadFx）
+    show: { rotate: false, walk: false },   // 展示：自动旋转 / 第一人称漫游
     layer: { anchor: 'bottom', pos: 0, count: 1 },
     joystick: { active: false, x: 0, y: 0, mode: 'lr' },   // lr = 左右/前后，ud = 左右/上下
     brush: { shape: 'cube', size: 3, density: 0.5, hollow: false, customId: null },
@@ -1898,7 +1900,8 @@
     const k = S.keys;
     const fast = k.has('Control') ? 3 : 1;
     const slow = k.has('Alt') ? 0.3 : 1;
-    const speed = S.cam.speed * fast * slow;
+    const walk = !!(S.show && S.show.walk);
+    const speed = walk ? 5.2 : S.cam.speed * fast * slow;
 
     // 虚拟摇杆优先：左右/前后 或 左右/上下
     if (S.joystick.active) {
@@ -1962,6 +1965,7 @@
     if (k.has('a') || k.has('A') || k.has('ArrowLeft')) { mx -= rx; mz -= rz; }
     if (k.has(' ')) my += 1;
     if (k.has('Shift')) my -= 1;
+    if (walk) my = 0;   // 第一人称漫游：只在地面走，不上下飞
 
     const l = Math.hypot(mx, my, mz);
     if (l > 0) {
@@ -2565,6 +2569,8 @@
     canvas.addEventListener('mousedown', (e) => {
       e.preventDefault();
       canvas.focus();
+      // 第一人称漫游中不编辑方块（点击只用于锁定鼠标 / 看）
+      if (S.show && S.show.walk) return;
       // 先同步鼠标位置，保证"右键单击但不移动"也能正确拾取
       S.mouse.x = e.clientX;
       S.mouse.y = e.clientY;
@@ -2738,28 +2744,10 @@
     const dt = Math.min(0.05, (now - lastTime) / 1000 || 0);
     lastTime = now;
 
-    if (S.mouse.inside || S.keys.size || S.joystick.active) updateCamera(dt);
+    if (S.show && S.show.rotate) updateShowcase(dt);
+    else if (S.mouse.inside || S.keys.size || S.joystick.active || (S.show && S.show.walk)) updateCamera(dt);
     processDirty(16, 12);
-
-    if (S.stamp) updateStampBase();
-    else updateBrushGhost();
-
-    const dir = camDir();
-    const lr = S.mode === '2d' ? layerRange() : null;
-    renderer.render({
-      eye: S.cam.eye,
-      dir,
-      up: cameraUp(),
-      fov: S.cam.fov,
-      ghostOffset: S.stamp ? S.stampBase : [0, 0, 0],
-      layerOn: !!lr,
-      layerRange: lr ? [lr.y0, lr.y1] : null,
-      useTex: S.display.high,
-      wire: S.display.wire,
-      xray: S.display.xray
-    });
-
-    updateOverlay(false);
+    renderScene();
     autosaveTick();
     requestAnimationFrame(frame);
   }
@@ -3162,6 +3150,357 @@
     });
   }
 
+  /* ---------------- 光影与展示（内置 GLSL 管线参数 / 展示 / 漫游 / 高清截图） ---------------- */
+  const FX_KEY = 'mcb.fx.v1';
+  const FX_PRESETS = {
+    day: {
+      name: '清新日光', desc: '明亮通透的白天',
+      sunAngle: 52, sunAzimuth: 38, sunColor: [1.0, 0.96, 0.88], sunStrength: 0.95, ambient: 0.46, fill: 0.18,
+      skyTop: [0.24, 0.42, 0.70], skyBottom: [0.62, 0.76, 0.90], fogColor: [0.62, 0.74, 0.86],
+      stars: 0, fogDensity: 0.0038, shadowStrength: 0.85, shadowSize: 2048,
+      bloom: 0.42, godrays: 0.30, exposure: 1.0, saturation: 1.08, contrast: 1.04,
+      tint: [1, 1, 1], vignette: 0.18
+    },
+    sunset: {
+      name: '黄昏暖调', desc: '低角度暖阳 + 橙色天空',
+      sunAngle: 13, sunAzimuth: 28, sunColor: [1.0, 0.56, 0.26], sunStrength: 1.05, ambient: 0.30, fill: 0.16,
+      skyTop: [0.16, 0.22, 0.44], skyBottom: [0.95, 0.55, 0.30], fogColor: [0.82, 0.55, 0.42],
+      stars: 0.15, fogDensity: 0.0065, shadowStrength: 0.9, shadowSize: 2048,
+      bloom: 0.55, godrays: 0.55, exposure: 0.96, saturation: 1.12, contrast: 1.06,
+      tint: [1.0, 0.98, 0.94], vignette: 0.22
+    },
+    drama: {
+      name: '戏剧性体积光', desc: '强体积光 + 高对比',
+      sunAngle: 20, sunAzimuth: 18, sunColor: [1.0, 0.82, 0.55], sunStrength: 1.15, ambient: 0.24, fill: 0.12,
+      skyTop: [0.10, 0.15, 0.26], skyBottom: [0.72, 0.48, 0.28], fogColor: [0.52, 0.58, 0.68],
+      stars: 0, fogDensity: 0.016, shadowStrength: 1.0, shadowSize: 2048,
+      bloom: 0.68, godrays: 1.0, exposure: 0.9, saturation: 0.94, contrast: 1.18,
+      tint: [1.0, 0.97, 0.92], vignette: 0.38
+    },
+    night: {
+      name: '月夜', desc: '冷蓝月光 + 星空',
+      sunAngle: 58, sunAzimuth: 40, sunColor: [0.55, 0.68, 1.0], sunStrength: 0.42, ambient: 0.22, fill: 0.14,
+      skyTop: [0.02, 0.04, 0.10], skyBottom: [0.07, 0.12, 0.22], fogColor: [0.06, 0.10, 0.18],
+      stars: 1.0, fogDensity: 0.006, shadowStrength: 0.6, shadowSize: 2048,
+      bloom: 0.5, godrays: 0.15, exposure: 0.82, saturation: 0.9, contrast: 1.05,
+      tint: [0.92, 0.96, 1.06], vignette: 0.3
+    }
+  };
+
+  function loadFx() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(FX_KEY) || 'null'); } catch (e) { }
+    const base = JSON.parse(JSON.stringify(FX_PRESETS.day));
+    base.preset = 'day';
+    base.on = true;
+    if (saved && typeof saved === 'object') {
+      for (const k of Object.keys(base)) {
+        if (k === 'name' || k === 'desc') continue;
+        if (saved[k] !== undefined) base[k] = saved[k];
+      }
+    }
+    if (!FX_PRESETS[base.preset]) base.preset = 'day';
+    S.fx = base;
+  }
+
+  function persistFx() {
+    try {
+      const o = {};
+      for (const k of Object.keys(S.fx)) o[k] = S.fx[k];
+      localStorage.setItem(FX_KEY, JSON.stringify(o));
+    } catch (e) { }
+  }
+
+  function applyFxPreset(name) {
+    const p = FX_PRESETS[name];
+    if (!p) return;
+    for (const k of Object.keys(S.fx)) {
+      if (p[k] !== undefined) S.fx[k] = (Array.isArray(p[k]) ? p[k].slice() : p[k]);
+    }
+    S.fx.preset = name;
+    S.fx.on = true;
+    persistFx();
+    updateFxUI();
+    toast('光影预设：' + p.name);
+  }
+
+  function fillFxPresets() {
+    const box = $('#fxPresets');
+    if (!box || box.getAttribute('data-ready')) return;
+    box.setAttribute('data-ready', '1');
+    for (const key of Object.keys(FX_PRESETS)) {
+      const p = FX_PRESETS[key];
+      const b = document.createElement('button');
+      b.className = 'fxCard';
+      b.setAttribute('data-fx', key);
+      b.innerHTML = '<b>' + p.name + '</b><span>' + p.desc + '</span>';
+      b.addEventListener('click', () => applyFxPreset(key));
+      box.appendChild(b);
+    }
+  }
+
+  function updateFxUI() {
+    if (!S.fx) return;
+    const f = S.fx;
+    const setEl = (id, v) => { const e = $('#' + id); if (e && document.activeElement !== e) e.value = String(v); };
+    const setTxt = (id, v) => { const e = $('#' + id); if (e) e.textContent = String(v); };
+    setEl('fxSun', Math.round(f.sunAngle)); setTxt('fxSunVal', Math.round(f.sunAngle));
+    setEl('fxShadow', Math.round((f.shadowStrength || 0) * 100)); setTxt('fxShadowVal', Math.round((f.shadowStrength || 0) * 100));
+    setEl('fxBloom', Math.round((f.bloom || 0) * 100)); setTxt('fxBloomVal', Math.round((f.bloom || 0) * 100));
+    setEl('fxFog', Math.round((f.fogDensity || 0) * 10000)); setTxt('fxFogVal', Math.round((f.fogDensity || 0) * 10000));
+    const on = $('#fxOn'); if (on) on.checked = !!f.on;
+    const ss = $('#fxShadowSize'); if (ss) ss.value = String(f.shadowSize || 0);
+    const rot = $('#fxRotate'); if (rot) rot.checked = !!(S.show && S.show.rotate);
+    const walk = $('#fxWalk'); if (walk) walk.checked = !!(S.show && S.show.walk);
+    const box = $('#fxPresets');
+    if (box) Array.prototype.forEach.call(box.querySelectorAll('.fxCard'), c => c.classList.toggle('on', c.getAttribute('data-fx') === f.preset));
+    const info = $('#fxInfo');
+    if (info) {
+      info.textContent = '当前：' + (f.on ? '光影已开' : '光影已关') +
+        ' · 预设 ' + (FX_PRESETS[f.preset] ? FX_PRESETS[f.preset].name : '自定义') +
+        ' · 阴影贴图 ' + (f.shadowSize || '关') +
+        (S.show && S.show.rotate ? ' · 自动旋转' : '') + (S.show && S.show.walk ? ' · 漫游' : '');
+    }
+  }
+
+  /* ---- 展示：自动旋转 / 第一人称漫游 ---- */
+  let orbit = null;
+
+  function perfTarget() {
+    const sb = selBounds();
+    const st = worldStats();
+    const b = sb || st.bounds;
+    if (!b) return { center: [0, 0, 0], radius: 26 };
+    return {
+      center: [(b.x0 + b.x1 + 1) / 2, (b.y0 + b.y1 + 1) / 2, (b.z0 + b.z1 + 1) / 2],
+      radius: Math.max(12, Math.hypot(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1) / 2 + 4)
+    };
+  }
+
+  function setAutoRotate(on) {
+    S.show.rotate = !!on;
+    if (S.show.rotate) {
+      const tgt = perfTarget();
+      const eye = S.cam.eye;
+      const dx = eye[0] - tgt.center[0], dz = eye[2] - tgt.center[2];
+      orbit = {
+        cx: tgt.center[0], cy: tgt.center[1], cz: tgt.center[2],
+        radius: Math.max(8, Math.hypot(dx, dz)),
+        height: eye[1] - tgt.center[1],
+        angle: Math.atan2(dz, dx)
+      };
+    } else {
+      orbit = null;
+    }
+    updateFxUI();
+    toast(S.show.rotate ? '自动旋转展示：开（围绕选区 / 建筑中心）' : '自动旋转展示：关');
+  }
+
+  function updateShowcase(dt) {
+    if (!S.show.rotate || !orbit) return;
+    orbit.angle += dt * 0.35;
+    const ex = orbit.cx + Math.cos(orbit.angle) * orbit.radius;
+    const ey = orbit.cy + orbit.height;
+    const ez = orbit.cz + Math.sin(orbit.angle) * orbit.radius;
+    S.cam.eye = [ex, ey, ez];
+    const dx = orbit.cx - ex, dy = orbit.cy - ey, dz = orbit.cz - ez;
+    const hd = Math.hypot(dx, dz) || 1;
+    S.cam.yaw = Math.atan2(dx, dz);
+    S.cam.pitch = Math.atan2(dy, hd);
+    updateHover();
+  }
+
+  function setWalk(on) {
+    on = !!on;
+    S.show.walk = on;
+    if (on) {
+      if (document.pointerLockElement !== canvas) {
+        try {
+          const p = canvas.requestPointerLock();
+          if (p && p.catch) p.catch(() => { });
+        } catch (e) { }
+      }
+      toast('第一人称漫游：WASD 移动 · 鼠标看 · Esc 退出');
+    } else {
+      if (document.pointerLockElement === canvas) { try { document.exitPointerLock(); } catch (e) { } }
+      toast('已退出漫游');
+    }
+    updateFxUI();
+  }
+
+  /* ---- 场景渲染参数 ---- */
+  const _fxView = new Float32Array(16), _fxProj = new Float32Array(16), _fxVP = new Float32Array(16);
+  const _lv = new Float32Array(16), _lp = new Float32Array(16), _lvp = new Float32Array(16);
+
+  function waterLayerIndex() {
+    if (typeof MCTextures === 'undefined') return -1;
+    try { return MCTextures.layerFor('minecraft:water', false); } catch (e) { return -1; }
+  }
+
+  function fxRenderParams() {
+    const f = S.fx || FX_PRESETS.day;
+    const on = !!f.on;
+    let sunDir, sunStrength, ambient;
+    if (on) {
+      const el = (f.sunAngle || 40) * Math.PI / 180;
+      const az = (f.sunAzimuth || 35) * Math.PI / 180;
+      sunDir = [Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)];
+      sunStrength = f.sunStrength;
+      ambient = f.ambient;
+    } else {
+      // 关掉光影时退回原来的平面着色
+      const n = norm([0.42, 1.0, 0.32]);
+      sunDir = n;
+      sunStrength = 0.30;
+      ambient = 0.58;
+    }
+    const tgt = perfTarget();
+    const up = Math.abs(sunDir[1]) > 0.97 ? [0, 0, 1] : [0, 1, 0];
+    const r = tgt.radius;
+    const lEye = [tgt.center[0] + sunDir[0] * r * 2, tgt.center[1] + sunDir[1] * r * 2, tgt.center[2] + sunDir[2] * r * 2];
+    GL.lookAt(_lv, lEye, tgt.center, up);
+    GL.ortho(_lp, -r, r, -r, r, 0.1, r * 6);
+    GL.mul(_lvp, _lp, _lv);
+
+    let sunScreen = [0.5, 0.9], sunVisible = false;
+    if (on) {
+      const dir = camDir(), upW = cameraUp();
+      GL.perspective(_fxProj, (S.cam.fov || 70) * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.1, 1200);
+      GL.lookAt(_fxView, S.cam.eye, [S.cam.eye[0] + dir[0], S.cam.eye[1] + dir[1], S.cam.eye[2] + dir[2]], upW);
+      GL.mul(_fxVP, _fxProj, _fxView);
+      const far = 300;
+      const px = S.cam.eye[0] + sunDir[0] * far, py = S.cam.eye[1] + sunDir[1] * far, pz = S.cam.eye[2] + sunDir[2] * far;
+      const cw = _fxVP[3] * px + _fxVP[7] * py + _fxVP[11] * pz + _fxVP[15];
+      if (cw > 0.0001) {
+        const cx = (_fxVP[0] * px + _fxVP[4] * py + _fxVP[8] * pz + _fxVP[12]) / cw;
+        const cy = (_fxVP[1] * px + _fxVP[5] * py + _fxVP[9] * pz + _fxVP[13]) / cw;
+        sunScreen = [cx * 0.5 + 0.5, cy * 0.5 + 0.5];
+        sunVisible = cx > -1.4 && cx < 1.4 && cy > -1.4 && cy < 1.4;
+      }
+    }
+    return {
+      sunDir: sunDir,
+      sunColor: f.sunColor,
+      sunStrength: on ? sunStrength : 0,
+      ambient: on ? ambient : 0.58,
+      fill: f.fill,
+      skyTop: f.skyTop, skyBottom: f.skyBottom, fogColor: f.fogColor,
+      fogDensity: on ? f.fogDensity : 0.0038,
+      stars: on ? (f.stars || 0) : 0,
+      shadowSize: on ? (f.shadowSize || 0) : 0,
+      shadowStrength: on ? (f.shadowStrength != null ? f.shadowStrength : 0.85) : 0,
+      lightVP: _lvp,
+      bloom: on ? f.bloom : 0,
+      godrays: on ? f.godrays : 0,
+      sunScreen: sunScreen,
+      sunVisible: sunVisible,
+      exposure: on ? f.exposure : 1,
+      saturation: on ? f.saturation : 1,
+      contrast: on ? f.contrast : 1,
+      tint: on ? f.tint : [1, 1, 1],
+      vignette: on ? f.vignette : 0,
+      tonemap: on,
+      waterOn: on,
+      waterLayer: waterLayerIndex(),
+      time: (performance.now() / 1000) % 1000
+    };
+  }
+
+  function sceneArgs() {
+    const dir = camDir();
+    const lr = S.mode === '2d' ? layerRange() : null;
+    const fx = fxRenderParams();
+    return {
+      eye: S.cam.eye, dir: dir, up: cameraUp(), fov: S.cam.fov,
+      ghostOffset: S.stamp ? S.stampBase : [0, 0, 0],
+      layerOn: !!lr, layerRange: lr ? [lr.y0, lr.y1] : null,
+      useTex: S.display.high, wire: S.display.wire, xray: S.display.xray,
+      sunDir: fx.sunDir, sunColor: fx.sunColor, sunStrength: fx.sunStrength,
+      ambient: fx.ambient, fill: fx.fill,
+      skyTop: fx.skyTop, skyBottom: fx.skyBottom, fogColor: fx.fogColor, fogDensity: fx.fogDensity,
+      stars: fx.stars, shadowSize: fx.shadowSize, shadowStrength: fx.shadowStrength, lightVP: fx.lightVP,
+      bloom: fx.bloom, godrays: fx.godrays, sunScreen: fx.sunScreen, sunVisible: fx.sunVisible,
+      exposure: fx.exposure, saturation: fx.saturation, contrast: fx.contrast, tint: fx.tint,
+      vignette: fx.vignette, tonemap: fx.tonemap,
+      waterOn: fx.waterOn, waterLayer: fx.waterLayer, time: fx.time
+    };
+  }
+
+  function renderScene() {
+    if (S.stamp) updateStampBase();
+    else updateBrushGhost();
+    renderer.render(sceneArgs());
+    updateOverlay(false);
+  }
+
+  /** 一键高清截图：临时提高渲染分辨率（≈3840 宽），渲染后立刻保存 PNG */
+  function exportHDShot() {
+    try {
+      const oldDpr = renderer.dpr;
+      const cw = canvas.clientWidth || 1;
+      const target = 3840;
+      const dpr = Math.min(8, Math.max(1, target / cw));
+      renderer.dpr = dpr;
+      renderer.resize();
+      const w = renderer.width, h = renderer.height;
+      renderScene();
+      const url = canvas.toDataURL('image/png');
+      renderer.dpr = oldDpr;
+      renderer.resize();
+      const bin = atob(url.split(',')[1]);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      download(bytes, (S.projectName || 'building').replace(/[\\/:*?"<>|]/g, '_') + '-HD-' + timestamp() + '.png');
+      toast('已保存高清截图 ' + w + '×' + h + '（约 ' + Math.round(bytes.length / 1024) + ' KB）');
+      return bytes.length;
+    } catch (e) {
+      console.error(e);
+      toast('高清截图失败：' + e.message);
+      return 0;
+    }
+  }
+
+  function bindFx() {
+    fillFxPresets();
+    $('#btnFx').addEventListener('click', () => { updateFxUI(); $('#fxDlg').showModal(); });
+    $('#btnCloseFx').addEventListener('click', () => $('#fxDlg').close());
+    $('#fxOn').addEventListener('change', (e) => { S.fx.on = e.target.checked; persistFx(); updateFxUI(); });
+    const bindRange = (id, fn) => {
+      const el = $('#' + id);
+      if (!el) return;
+      el.addEventListener('input', () => {
+        fn(parseFloat(el.value));
+        persistFx();
+        updateFxUI();
+      });
+    };
+    bindRange('fxSun', (v) => { S.fx.sunAngle = v; });
+    bindRange('fxShadow', (v) => { S.fx.shadowStrength = v / 100; });
+    bindRange('fxBloom', (v) => { S.fx.bloom = v / 100; });
+    bindRange('fxFog', (v) => { S.fx.fogDensity = v / 10000; });
+    $('#fxShadowSize').addEventListener('change', (e) => {
+      S.fx.shadowSize = parseInt(e.target.value, 10) || 0;
+      persistFx();
+      updateFxUI();
+    });
+    $('#fxRotate').addEventListener('change', (e) => setAutoRotate(e.target.checked));
+    $('#fxWalk').addEventListener('change', (e) => setWalk(e.target.checked));
+    $('#btnHdShot').addEventListener('click', exportHDShot);
+    document.addEventListener('pointerlockchange', () => {
+      if (document.pointerLockElement !== canvas && S.show.walk) {
+        S.show.walk = false;
+        updateFxUI();
+        toast('已退出漫游');
+      }
+    });
+    document.addEventListener('mousemove', (e) => {
+      if (!S.show.walk || document.pointerLockElement !== canvas) return;
+      S.cam.yaw -= (e.movementX || 0) * 0.0022;
+      S.cam.pitch -= (e.movementY || 0) * 0.0022;
+      S.cam.pitch = Math.max(-1.55, Math.min(1.55, S.cam.pitch));
+    });
+  }
+
   /* ---------------- 启动 ---------------- */
   function init() {
     canvas = $('#view');
@@ -3182,6 +3521,7 @@
     loadOfficial();
     loadDisplaySettings();
     loadProtect();
+    loadFx();
     renderCategories();
     renderPalette();
     renderVariants();
@@ -3194,6 +3534,7 @@
     bindDisplay();
     bindEditDialog();
     bindPack();
+    bindFx();
     renderEditTags();
     if (S.display.high) ensureTexture();
     loadSavedTextures();
@@ -3459,14 +3800,24 @@
         const n = times || 1;
         for (let i = 0; i < n; i++) {
           processDirty(4096, 5000);
-          const lr = S.mode === '2d' ? layerRange() : null;
-          renderer.render({
-            eye: S.cam.eye, dir: camDir(), up: cameraUp(), fov: S.cam.fov,
-            ghostOffset: S.stamp ? S.stampBase : null,
-            layerOn: !!lr, layerRange: lr ? [lr.y0, lr.y1] : null,
-            useTex: S.display.high, wire: S.display.wire, xray: S.display.xray
-          });
+          if (S.stamp) updateStampBase();
+          else updateBrushGhost();
+          renderer.render(sceneArgs());
         }
+      },
+      fx: {
+        presets: () => FX_PRESETS,
+        apply: applyFxPreset,
+        get: () => S.fx,
+        params: () => fxRenderParams(),
+        set: (patch) => { Object.assign(S.fx, patch); persistFx(); updateFxUI(); },
+        importHD: exportHDShot
+      },
+      showcase: {
+        rotate: setAutoRotate,
+        tick: updateShowcase,
+        walk: setWalk,
+        get: () => S.show
       },
       select(a, b) { S.sel.a = a; S.sel.b = b; markDirtyUI(); updateOverlay(true); },
       copySelection, startStamp, commitStamp, rotateStamp, mirrorStamp, cancelStamp,

@@ -47,6 +47,7 @@
     const isLog = def.shape === 'log';
     const isBricks = short.includes('brick');
     const isGlass = !!(def.transparent && (short.includes('glass') || short.includes('ice') || short === 'beacon'));
+    const isWater = short === 'water';
     const isLeaves = short.includes('leaves');
     const isSoft = short.includes('wool') || short.includes('concrete') || short.includes('terracotta') || short.includes('carpet');
 
@@ -55,7 +56,12 @@
       for (let x = 0; x < TILE; x++) {
         let r = base[0], g = base[1], b = base[2], a = 255;
         const n1 = rand() * 2 - 1;
-        if (isGlass) {
+        if (isWater) {
+          a = 215;
+          const wave = Math.sin((x * 0.8 + y * 1.6) + Math.sin(y * 0.7) * 1.2) * 0.5 + 0.5;
+          const t = 0.72 + wave * 0.42 + n1 * 0.05;
+          r *= t; g *= t; b = Math.min(255, b * (0.86 + wave * 0.3));
+        } else if (isGlass) {
           a = 96;
           if (x === 0 || y === 0 || x === TILE - 1 || y === TILE - 1) {
             r = Math.min(255, r + 34); g = Math.min(255, g + 34); b = Math.min(255, b + 34); a = 150;
